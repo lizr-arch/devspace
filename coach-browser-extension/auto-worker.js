@@ -57,7 +57,10 @@ async function autoTarget() {
   // A persistent revoke marker dominates any legacy or in-flight route write.
   // It is cleared only by a fresh explicit conversation bind.
   if((await chrome.storage.local.get(AUTO_REVOKED))[AUTO_REVOKED]===true)return {};
-  return (await chrome.storage.local.get(AUTO_SESSION))[AUTO_SESSION] || {};
+  const routes=(await chrome.storage.local.get(AUTO_SESSION))[AUTO_SESSION] || {};
+  return Object.fromEntries(Object.entries(routes).filter(([,route])=>
+    !route?.grantSource || (route.grantSource==="paired_chrome_extension"&&
+      route.permission==="review_notification_only"&&Number.isSafeInteger(route.expiresAt)&&route.expiresAt>Date.now())));
 }
 async function autoLedger() {
   const value = (await chrome.storage.local.get(AUTO_LEDGER))[AUTO_LEDGER];
@@ -409,6 +412,18 @@ async function autoToggle(enabled,requestedWorkspaceId) {
   if(enabled) void autoPump();
   return {ok:true,state:await autoState()};
 }
+async function autoNotificationScope() {
+  const pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  if(!pair||!Number.isInteger(pair.port)||!AUTO_TOKEN.test(pair.token))return {ok:false,error:"未配对 Sidecar"};
+  const response=await fetch("http://127.0.0.1:"+pair.port+"/browser-notification/workspaces",{
+    method:"GET",cache:"no-store",headers:{Authorization:"Bearer "+pair.token}
+  }).catch(()=>null);
+  if(!response?.ok)return {ok:false,error:"无法读取 Sidecar 已授权工作区"};
+  const data=await response.json().catch(()=>null);
+  if(!Array.isArray(data?.workspaceIds)||data.workspaceIds.some(id=>!AUTO_ID.test(id)))
+    return {ok:false,error:"Sidecar 工作区授权列表无效"};
+  return {ok:true,workspaceIds:data.workspaceIds,grants:Array.isArray(data.grants)?data.grants:[]};
+}
 // Exact multi-route one-click: the Sidecar mints an unguessable routeId and
 // the Web GPT conversation must claim it over MCP with its exact DSH session.
 async function autoOneClickExact(tab,pair) {
@@ -463,12 +478,14 @@ async function autoOneClickExact(tab,pair) {
     return {ok:false,error:"精确绑定消息投递结果不确定；请检查对话，禁止自动重试"};
   }
 }
+function autoShouldUseExact(mode) { return mode !== "codex_workspace"; }
 // Exactly one user click starts a challenge; the extension cannot infer a
 // DevSpace workspace from the ChatGPT tab. Web GPT must claim it over MCP.
-async function autoOneClick() {
+async function autoOneClick(mode="exact",workspaceId) {
   const tabs=await chrome.tabs.query({active:true,currentWindow:true});
   const tab=tabs?.[0],url=autoCanonical(tab?.url);
   if(!Number.isSafeInteger(tab?.id)||!url)return {ok:false,error:"请在具体的 ChatGPT 对话中点击一键启用"};
+  if(mode==="codex_workspace")return autoGrantCodexNotification(tab,url,workspaceId);
   const existing=await autoTarget();
   const currentRoutes=Object.entries(existing).filter(([,route])=>autoCanonical(route?.url)===url);
   // One explicit click can upgrade one legacy route lacking a scoped nonce.
@@ -490,8 +507,12 @@ async function autoOneClick() {
   if(!pair||!AUTO_TOKEN.test(pair.token))return {ok:false,error:"没有有效的 Sidecar 配对"};
   // Exact multi-route path when the running Sidecar advertises it. Any
   // failure (old Sidecar / older harness) falls through to the legacy flow.
-  const exact=await autoOneClickExact(tab,pair);
-  if(exact)return exact;
+  // Codex App notifications are workspace-scoped, not DSH-session-scoped.
+  // Their explicit entry point deliberately skips the exact DSH proposal.
+  if(autoShouldUseExact(mode)) {
+    const exact=await autoOneClickExact(tab,pair);
+    if(exact)return exact;
+  }
   const bytes=crypto.getRandomValues(new Uint8Array(16));
   const nonce=[...bytes].map(n=>n.toString(16).padStart(2,"0")).join("");
   const response=await fetch("http://127.0.0.1:"+pair.port+"/bind/start",{
@@ -518,10 +539,14 @@ async function autoOneClick() {
   // Fresh isolated-world binding handler. Old audit content scripts cannot
   // answer this protocol. No chat history is inspected.
   try {
-    const prompt="DevSpace Coach 一键绑定请求（由当前对话中的用户点击扩展发起）。"+
+    const prompt=(mode==="codex_workspace"?
+      "DevSpace Coach Codex App 工作区通知绑定请求（由当前对话中的用户明确点击发起）。":
+      "DevSpace Coach 一键绑定请求（由当前对话中的用户点击扩展发起）。")+
       "请使用 DevSpaceMac MCP，先确定你正在管理的精确 workspaceId，"+
       "然后调用 coach_webgpt_claim_browser_route 工具：nonce="+nonce+
       "；url="+url+"。仅当此对话确实已经授权该工作区时才执行，不要猜测、不要使用其他对话的工作区。"+
+      (mode==="codex_workspace"?
+        "此绑定仅用于该工作区的 Codex App 审核通知投递，不授予审核批准、可信回复或其他权限。":"")+
       "工具返回 claimed=true 后告知用户绑定确认；无需复制任何密钥。";
     const delivered=await chrome.tabs.sendMessage(tab.id,{
       type:"COACH_BIND_REQUEST_V1",url,instruction:prompt
@@ -549,6 +574,44 @@ async function autoOneClick() {
     return {ok:false,code:"BIND_SEND_UNCERTAIN",safeRetry:false,
       error:"绑定消息发送结果未知，可能已经提交。请先检查对话或草稿，禁止直接重发。"};
   }
+}
+async function autoGrantCodexNotification(tab,url,workspaceId) {
+  if(typeof workspaceId!=="string"||!AUTO_ID.test(workspaceId))return {ok:false,error:"请明确选择授权工作区"};
+  const current=await autoTarget();
+  if(Object.values(current).some(r=>autoCanonical(r?.url)===url))return {ok:false,error:"此 Chat 已有通知授权；请先撤销原授权"};
+  let pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  if(!pair||!Number.isInteger(pair.port)||!AUTO_TOKEN.test(pair.token)) {
+    const paired=await requestNativePairing(true);
+    if(!paired?.ok)return {ok:false,error:"本机安全配对失败："+(paired?.message||"请重新配对")};
+    pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  }
+  if(!pair||!AUTO_TOKEN.test(pair.token))return {ok:false,error:"没有有效的 Sidecar 配对"};
+  const base="http://127.0.0.1:"+pair.port,headers={Authorization:"Bearer "+pair.token,"Content-Type":"application/json"};
+  const scopeResponse=await fetch(base+"/browser-notification/workspaces",{method:"GET",cache:"no-store",headers}).catch(()=>null);
+  const scope=scopeResponse?.ok?await scopeResponse.json().catch(()=>null):null;
+  if(!Array.isArray(scope?.workspaceIds)||!scope.workspaceIds.includes(workspaceId))
+    return {ok:false,code:"WORKSPACE_OUTSIDE_AUTHORIZED_SCOPE",error:"所选工作区不在 Sidecar 已授权范围内；请先通过正式授权流程增加工作区"};
+  const nonce=[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,"0")).join("");
+  const createdAt=Date.now();
+  const response=await fetch(base+"/browser-notification/grant",{method:"POST",cache:"no-store",headers,
+    body:JSON.stringify({workspaceId,nonce,url,tabId:tab.id,createdAt})}).catch(()=>null);
+  if(!response?.ok)return {ok:false,code:"LOCAL_NOTIFICATION_GRANT_DENIED",error:"Sidecar 拒绝本地通知授权（HTTP "+(response?.status||"network")+")"};
+  const data=await response.json().catch(()=>null),grant=data?.grant;
+  if(!data?.ok||grant?.workspaceId!==workspaceId||grant?.url!==url||grant?.tabId!==tab.id||grant?.nonce!==nonce||
+     grant?.source!=="paired_chrome_extension"||grant?.permission!=="review_notification_only"||
+     !Number.isSafeInteger(grant?.consentRevision)||!Number.isSafeInteger(grant?.expiresAt)||grant.expiresAt<=Date.now())
+    return {ok:false,code:"LOCAL_NOTIFICATION_GRANT_INVALID",error:"Sidecar 返回的本地通知授权不匹配，已停止绑定"};
+  const latest=await chrome.tabs.get(tab.id).catch(()=>null);
+  if(autoCanonical(latest?.url)!==url) {
+    await fetch(base+"/browser-notification/revoke",{method:"POST",headers,body:JSON.stringify({workspaceId,nonce})}).catch(()=>null);
+    return {ok:false,code:"NOTIFICATION_TAB_CHANGED",error:"授权期间目标标签页发生变化，授权已撤销"};
+  }
+  current[workspaceId]={url,tabId:tab.id,enabled:true,nonce,consentRevision:grant.consentRevision,
+    expiresAt:grant.expiresAt,grantSource:grant.source,permission:grant.permission};
+  autoRouteMutationEpoch++;
+  await chrome.storage.local.set({[AUTO_SESSION]:current,[AUTO_REVOKED]:false});
+  void autoPump();
+  return {ok:true,message:"已授权此 Chat 接收所选 Codex App 工作区的审核通知（仅通知权限）",state:await autoState()};
 }
 async function autoBindPoll() {
   const pendingMap=(await chrome.storage.session.get(AUTO_BIND_PENDING))[AUTO_BIND_PENDING]||{};
@@ -641,6 +704,18 @@ async function autoUnbind(requestedWorkspaceId,requestedRouteId) {
     (Object.keys(routes).length===1?Object.keys(routes)[0]:null);
   if(!workspaceId||!routes[workspaceId])
     return {ok:false,error:"请指定要解除的工作区；不会清除其他工作区的绑定"};
+  const grant=routes[workspaceId];
+  if(grant?.grantSource==="paired_chrome_extension") {
+    autoRouteMutationEpoch++;
+    routes[workspaceId]={...grant,enabled:false};
+    await chrome.storage.local.set({[AUTO_SESSION]:routes});
+    const pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+    if(!pair||!AUTO_TOKEN.test(pair.token))return {ok:false,error:"通知撤销需要有效的 Sidecar 配对；本地授权保持暂停"};
+    const response=await fetch("http://127.0.0.1:"+pair.port+"/browser-notification/revoke",{method:"POST",cache:"no-store",
+      headers:{Authorization:"Bearer "+pair.token,"Content-Type":"application/json"},
+      body:JSON.stringify({workspaceId,nonce:grant.nonce})}).catch(()=>null);
+    if(!response?.ok)return {ok:false,error:"Sidecar 未确认撤销；通知已在本地停止，稍后请重试撤销"};
+  }
   autoRouteMutationEpoch++;
   delete routes[workspaceId];
   if(Object.keys(routes).length) {
@@ -1058,6 +1133,8 @@ chrome.runtime.onMessage.addListener((msg,_sender,reply)=>{
     COACH_AUTO_BIND:()=>autoWithBindLock(()=>autoBind(msg.workspaceId)),
     COACH_AUTO_BIND_CANCEL:()=>autoWithBindLock(autoCancelPendingForCurrentTab),
     COACH_AUTO_ONE_CLICK:()=>autoWithBindLock(autoOneClick),
+    COACH_AUTO_CODEX_WORKSPACE_BIND:()=>autoWithBindLock(()=>autoOneClick("codex_workspace",msg.workspaceId)),
+    COACH_AUTO_NOTIFICATION_SCOPE:()=>autoNotificationScope(),
     COACH_AUTO_DSH_ONE_CLICK:()=>autoWithBindLock(autoDshOneClick),
     COACH_AUTO_BIND_CHECK:()=>autoWithBindLock(autoBindPoll),
     COACH_AUTO_ENABLE:()=>msg.routeId?autoToggleMulti(true,msg.routeId):autoToggle(true,msg.workspaceId),

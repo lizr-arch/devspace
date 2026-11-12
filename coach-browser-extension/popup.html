@@ -43,6 +43,7 @@ details[open]>summary:after{content:"⌃"}
 p,li{line-height:1.55}p.muted,small{font-size:11px;color:var(--muted)}
 label{display:block;color:var(--muted);font-size:11px;margin:10px 0 5px}
 input{width:100%;border:1px solid #cad4df;border-radius:7px;padding:8px;font:inherit;color:var(--ink);background:white}
+select{width:100%;border:1px solid #cad4df;border-radius:7px;padding:8px;font:inherit;color:var(--ink);background:white;margin:5px 0 8px}
 .actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .actions button{font-size:11px;padding:7px 8px}
 #tasks{white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px;padding:10px;max-height:105px;overflow:auto;background:var(--subtle);font:11px/1.6 ui-monospace,monospace;color:#3a4d61}
@@ -67,7 +68,10 @@ footer{font-size:10.5px;color:var(--muted);line-height:1.5;padding:9px 2px 1px}
 <section class="panel" aria-label="当前对话通信">
  <div class="topline"><span class="state-dot" id="auto-connection-dot"></span><strong id="auto-connection-state" role="status">正在检查当前对话</strong></div>
  <p id="auto-current-chat-note">绑定后，Codex 完成任务时自动通知当前 ChatGPT 对话；Web GPT 会独立审核并写回裁决。</p>
- <button id="auto-one-click" class="primary" disabled>连接当前对话</button>
+  <button id="auto-one-click" class="primary" disabled>连接当前对话</button>
+   <label for="auto-codex-workspace">明确选择已授权工作区</label>
+   <select id="auto-codex-workspace" aria-label="Codex App 通知工作区"><option value="">读取 Sidecar 授权范围…</option></select>
+   <button id="auto-codex-workspace-bind" class="primary" disabled>本地授权此工作区通知</button>
  <button id="auto-cancel-pending" class="tertiary" hidden>取消这次连接请求</button>
  <p id="auto-one-click-status" role="status">需要在 ChatGPT 中确认工作区授权，不读取聊天历史。</p>
  <p id="auto-feedback" aria-live="polite"></p>

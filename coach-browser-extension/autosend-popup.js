@@ -17,6 +17,7 @@ async function autoPopupCurrentUrl() {
 }
 function autoConnectionUI(state,url) {
   const button=findAuto("auto-one-click");
+  const codexButton=findAuto("auto-codex-workspace-bind");
   const label=findAuto("auto-connection-state");
   const hint=findAuto("auto-one-click-status");
   const desc=findAuto("auto-current-chat-note");
@@ -31,12 +32,15 @@ function autoConnectionUI(state,url) {
   cancel.hidden=!waiting;
   button.dataset.action="connect";
   button.disabled=false;
+  codexButton.disabled=false;
   if(!url) {
     label.textContent="请打开具体的 ChatGPT 对话";
     desc.textContent="先切换到要接收 Codex 审核通知的 ChatGPT 对话，再打开本扩展。";
     hint.textContent="观察面板只显示任务记录，不负责绑定。";
     button.textContent="连接当前对话";button.disabled=true;
+    codexButton.disabled=true;
   } else if(waiting) {
+    codexButton.disabled=true;
     label.textContent=waitingFor.submitted===true?"正在等待 Web GPT 确认":"绑定消息的发送状态待核实";
     desc.textContent=waitingFor.submitted===true?
       "绑定请求已提交到当前对话，正在等待 Web GPT 确认。":
@@ -47,18 +51,21 @@ function autoConnectionUI(state,url) {
     button.textContent=waitingFor.submitted===true?"等待确认中":"发送状态待核实";button.disabled=true;
     dot.dataset.state="pending";
   } else if(current?.enabled && current.grantVerified===true) {
+    codexButton.disabled=true;
     label.textContent="当前对话已授权";
     desc.textContent="已绑定当前标签页。收到 Codex 完成事件后会自动通知此对话。";
     hint.textContent="浏览器提交不等于 Web GPT 审核通过；是否完成请查看审核回执。";
     button.textContent="当前对话已连接";button.disabled=true;
     dot.dataset.state="connected";
   } else if(current?.grantVerified!==true && current) {
+    codexButton.disabled=true;
     label.textContent="发现旧版连接，需要更新授权";
     desc.textContent="当前对话保留着旧的工作区绑定，但缺少新通信所需的验证。";
     hint.textContent="点击下方按钮会向本对话发起一次新授权，不会自动重放旧消息。";
     button.textContent="更新当前对话连接";
     dot.dataset.state="pending";
   } else if(current) {
+    codexButton.disabled=true;
     label.textContent="当前对话通知已暂停";
     desc.textContent="工作区与对话已经绑定，通知处于暂停状态。";
     hint.textContent="点击恢复即可继续接收新审核事件。";
@@ -84,6 +91,19 @@ async function autoStatus() {
     const state=result.state;
     const currentUrl=await autoPopupCurrentUrl();
     autoConnectionUI(state,currentUrl);
+    const scopeResult=await chrome.runtime.sendMessage({type:"COACH_AUTO_NOTIFICATION_SCOPE"});
+    const workspaceSelect=findAuto("auto-codex-workspace");
+    const previousSelection=workspaceSelect.value;
+    workspaceSelect.replaceChildren();
+    const placeholder=document.createElement("option");placeholder.value="";
+    placeholder.textContent=scopeResult?.ok?"请选择工作区（不会自动猜测）":"Sidecar 授权范围不可用";
+    workspaceSelect.append(placeholder);
+    if(scopeResult?.ok)for(const workspaceId of scopeResult.workspaceIds) {
+      const option=document.createElement("option");option.value=workspaceId;option.textContent=workspaceId;
+      workspaceSelect.append(option);
+    }
+    workspaceSelect.value=scopeResult?.ok&&scopeResult.workspaceIds.includes(previousSelection)?previousSelection:"";
+    findAuto("auto-codex-workspace-bind").disabled=!scopeResult?.ok||!workspaceSelect.value||!currentUrl;
     const routes=Array.isArray(state.routes)?state.routes:[];
     const id=findAuto("auto-workspace").value.trim();
     const selected=routes.find(r=>r.workspaceId===id)||(routes.length===1?routes[0]:null);
@@ -131,6 +151,8 @@ async function autoStatus() {
     state.textContent="扩展后台暂不可用";
     findAuto("auto-connection-dot").dataset.state="error";
     findAuto("auto-one-click").disabled=true;
+    findAuto("auto-codex-workspace-bind").disabled=true;
+    findAuto("auto-codex-workspace").disabled=true;
     findAuto("auto-one-click-status").textContent="请先在 Chrome 扩展程序页面重新加载 DevSpace Coach Watch。";
   }
 }
@@ -178,4 +200,17 @@ findAuto("auto-one-click").addEventListener("click",async()=>{
   }catch{findAuto("auto-feedback").textContent="扩展后台通信失败";}
   await autoStatus();
 });
+findAuto("auto-codex-workspace-bind").addEventListener("click",async()=>{
+  const button=findAuto("auto-codex-workspace-bind");
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const result=await chrome.runtime.sendMessage({type:"COACH_AUTO_CODEX_WORKSPACE_BIND",
+      workspaceId:findAuto("auto-codex-workspace").value});
+    findAuto("auto-feedback").textContent=result?.ok?"":(result?.error||"Codex 工作区绑定请求失败");
+    if(result?.ok)findAuto("auto-one-click-status").textContent=result.message||"Codex App 工作区授权请求已提交，等待确认。";
+  }catch{findAuto("auto-feedback").textContent="扩展后台通信失败";}
+  await autoStatus();
+});
+findAuto("auto-codex-workspace").addEventListener("change",()=>void autoStatus());
 void autoStatus();
