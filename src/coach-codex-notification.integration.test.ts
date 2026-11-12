@@ -32,22 +32,22 @@ const workerSource=readFileSync(new URL("../coach-browser-extension/auto-worker.
 const token="A".repeat(43);
 
 type Harness={context:Context;local:Record<string,any>;session:Record<string,any>;sent:any[];setUrl:(url:string)=>void;
-  send:(msg:Record<string,unknown>)=>Promise<any>; setUncertain:(v:boolean)=>void; drain:()=>Promise<void>};
+  send:(msg:Record<string,unknown>)=>Promise<any>; setUncertain:(v:boolean)=>void;setTabs:(ids:number[])=>void;drain:()=>Promise<void>};
 function extensionHarness(pair:{port:number;token:string}|undefined,shared?:{local:Record<string,any>;session:Record<string,any>},
   options:{url?:string;uncertain?:boolean}={}):Harness {
   const local=shared?.local??{},session=shared?.session??{};
   if(pair)session.coachPairing=pair;
   const listeners:{message?:Function}={};const sent:any[]=[];let url=options.url??chatUrl,uncertain=!!options.uncertain;
-  const tab={id:41,get url(){return url;}};
+  const tabIds=[41];
   const storageArea=(data:Record<string,any>)=>({async get(keys:any){if(typeof keys==="string")return {[keys]:data[keys]};if(Array.isArray(keys))return Object.fromEntries(keys.map(k=>[k,data[k]]));return {...data};},
     async set(values:Record<string,any>){Object.assign(data,values);},async remove(keys:string|string[]){for(const key of Array.isArray(keys)?keys:[keys])delete data[key];}});
   const chrome:any={runtime:{id:extId,getManifest:()=>({version:"test"}),onMessage:{addListener:(f:Function)=>{listeners.message=f;}},
       onInstalled:{addListener(){}},onStartup:{addListener(){}},connectNative(){throw Error("native pairing disabled in adapter");}},
     storage:{local:storageArea(local),session:storageArea(session)},
-    tabs:{query:async(q:any)=>q?.active?[tab]:q?.url&&url===String(q.url).replace(/\*$/,"code")?[tab]:q?.url&&String(q.url).startsWith(chatUrl.slice(0,-8))?[tab]:[tab],
-      get:async(id:number)=>id===tab.id?{id,url}:null,onUpdated:{addListener(){}},onRemoved:{addListener(){}},
+    tabs:{query:async(_q:any)=>tabIds.filter(id=>id===41||id===42).map(id=>({id,url})),
+       get:async(id:number)=>tabIds.includes(id)?{id,url}:null,onUpdated:{addListener(){}},onRemoved:{addListener(){}},
       sendMessage:async(_id:number,msg:any)=>{if(msg.type==="COACH_AUTO_PING_V6")return {ok:true,protocol:6,url};
-        if(msg.type==="COACH_AUTO_DELIVER_V6"){sent.push(msg);return uncertain?{ok:false,uncertain:true,reason:"simulated transport ambiguity"}:{ok:true,submitted:true};}
+        if(msg.type==="COACH_AUTO_DELIVER_V6"){sent.push({...msg,tabId:_id});return uncertain?{ok:false,uncertain:true,reason:"simulated transport ambiguity"}:{ok:true,submitted:true};}
         return {ok:false,notSubmitted:true};}},
     scripting:{executeScript:async()=>{}},alarms:{create(){},onAlarm:{addListener(){}}},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}}};
   const fetchAdapter=async(input:any,init:any={})=>fetch(input,{...init,headers:{...(init.headers??{}),Origin:`chrome-extension://${extId}`}});
@@ -56,8 +56,8 @@ function extensionHarness(pair:{port:number;token:string}|undefined,shared?:{loc
   const send=(msg:Record<string,unknown>)=>new Promise<any>((resolve,reject)=>{
     try{const handled=listeners.message?.(msg,{id:extId},resolve);if(!handled)resolve({ok:false,error:"unhandled"});}catch(e){reject(e);}
   });
-  return {context,local,session,sent,setUrl:v=>{url=v;},send,setUncertain:v=>{uncertain=v;},
-    drain:async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));}};
+  return {context,local,session,sent,setUrl:v=>{url=v;},send,setUncertain:v=>{uncertain=v;},setTabs:ids=>{tabIds.splice(0,tabIds.length,...ids);},
+    drain:async()=>{for(let i=0;i<50;i++)await new Promise(r=>setImmediate(r));}};
 }
 
 let started:Awaited<ReturnType<ManagedCoachSidecar["start"]>>|undefined;
@@ -105,6 +105,7 @@ try {
   assert.equal(grant.chat_url,chatUrl);assert.equal(grant.tab_id,41);assert.equal(grant.nonce,stored.nonce);
   assert.equal(grant.consent_revision,stored.consentRevision);assert.equal(grant.source,"paired_chrome_extension");
   assert.equal(grant.permission,"review_notification_only");
+  h.setTabs([41,42]); // Duplicate same-URL tab must not redirect the pinned route.
   const duplicateNonce=await fetch(base+"/browser-notification/grant",{method:"POST",headers:auth,
     body:JSON.stringify({workspaceId:otherWorkspace,nonce:stored.nonce,url:"https://chatgpt.com/c/abcdefgh",tabId:42,createdAt:Date.now()})});
   assert.equal(duplicateNonce.status,409);assert.equal((await duplicateNonce.json() as any).error,"nonce already used");
@@ -119,6 +120,7 @@ try {
   h.setUrl("https://chatgpt.com/c/87654321-abcd-1234-abcd-123456789abc");
   await h.send({type:"COACH_AUTO_PUMP"});await h.drain();assert.equal(h.sent.length,0);
   h.setUrl(chatUrl);
+  assert.equal((await h.send({type:"COACH_AUTO_RESTORE_NOTIFICATION_TAB",workspaceId})).ok,true);
 
   const promptSha=await sha("authoritative Codex App task prompt");
   const replySha=await sha("authoritative Codex App completed reply");
@@ -138,6 +140,7 @@ try {
 
   const pump=await h.send({type:"COACH_AUTO_PUMP"});await h.drain();
   assert.equal(h.sent.length,1,"real autoPump submits once to the pinned Chat tab");
+  assert.equal(h.sent[0].tabId,41);
   for(const identity of [expectedEventId,operationId,workspaceId,threadId,expectedEvidence])
     assert.ok(h.sent[0].instruction.includes(identity),"instruction carries identity "+identity);
   const receiptDb=new Database(join(root,"app-events","coach-delivery-receipts.sqlite"),{readonly:true});
@@ -165,27 +168,52 @@ try {
         try{resolve(JSON.parse(body));}catch(e){reject(e);}
       });});req.on("error",reject);req.end();
   }));
-  assert.equal(restartedScope.grants.find((g:any)=>g.workspace_id===workspaceId)?.nonce,stored.nonce);
+  assert.equal(restartedScope.grants.find((g:any)=>g.workspace_id===workspaceId)?.nonce,h.local.coachAutoRoutes[workspaceId].nonce);
   const restarted=extensionHarness({port,token:started.token},{local:durableRoute,session:durableSession});
+  restarted.setTabs([42]); // Browser restart changed tab identity; no URL-based substitution.
   await restarted.send({type:"COACH_AUTO_PUMP"});await restarted.drain();assert.equal(restarted.sent.length,0);
+  assert.equal(restarted.local.coachAutoRoutes[workspaceId].tabId,null);
+  assert.equal(restarted.local.coachAutoRoutes[workspaceId].enabled,false);
+  const recovered=await restarted.send({type:"COACH_AUTO_RESTORE_NOTIFICATION_TAB",workspaceId});
+  assert.equal(recovered.ok,true,"only explicit user recovery creates a new grant for the replacement tab");
+  assert.equal(restarted.local.coachAutoRoutes[workspaceId].tabId,42);
 
   // A genuinely ambiguous DOM result is persisted as needs_attention and is
   // never retried after extension-worker recreation.
   const operation2="codex-op-r4-uncertain",prompt2=await sha("uncertain prompt"),reply2=await sha("uncertain reply");
-  beginNativeJournal(appStore,{workspaceId,operationId:operation2,workspaceRoot,threadId,promptSha256:prompt2,taskId:"task-r4b",taskSha256:await sha("task b")});
-  publishNativeReceipt(appStore,{workspaceId,operationId:operation2,receipt:{...receipt,payloadSha256:prompt2,
-    turnId:"turn-r4-uncertain",reply:"uncertain reply",replySha256:reply2}});
+  const threadId2="01a16cef-0e26-7660-99f9-03caac52cfde";
+  beginNativeJournal(appStore,{workspaceId,operationId:operation2,workspaceRoot,threadId:threadId2,promptSha256:prompt2,taskId:"task-r4b",taskSha256:await sha("task b")});
+  assert.equal(publishNativeReceipt(appStore,{workspaceId,operationId:operation2,receipt:{...receipt,threadId:threadId2,payloadSha256:prompt2,
+    turnId:"turn-r4-uncertain",reply:"uncertain reply",replySha256:reply2}}).published,true);
+  const uncertainFeed=await fetch(base+"/events?workspaceId="+workspaceId,{headers:{Authorization:`Bearer ${started.token}`,Origin:auth.Origin}}).then(r=>r.json()) as any;
+  assert.ok(uncertainFeed.events.some((e:any)=>e.operation_id===operation2),JSON.stringify(uncertainFeed));
   restarted.setUncertain(true);
-  await restarted.send({type:"COACH_AUTO_PUMP"});await restarted.drain();assert.equal(restarted.sent.length,1);
+  await restarted.send({type:"COACH_AUTO_PUMP"});await restarted.drain();assert.equal(restarted.sent.length,1,JSON.stringify((await restarted.send({type:"COACH_AUTO_STATUS"})).state?.lastCheck));
   const afterUncertain=extensionHarness({port,token:started.token},{local:durableRoute,session:durableSession});
+  afterUncertain.setTabs([42]);
   await afterUncertain.send({type:"COACH_AUTO_PUMP"});await afterUncertain.drain();assert.equal(afterUncertain.sent.length,0);
 
-  // Explicit revoke invalidates the persistent grant and removes the delivery route.
-  const revoked=await afterUncertain.send({type:"COACH_AUTO_UNBIND",workspaceId});
-  assert.equal(revoked.ok,true);
-  const afterRevoke=await fetch(base+"/browser-notification/workspaces",{headers:{Authorization:`Bearer ${started.token}`,Origin:auth.Origin}}).then(r=>r.json()) as any;
-  assert.ok(afterRevoke.grants.find((g:any)=>g.workspace_id===workspaceId)?.revoked_at);
-  assert.equal(afterUncertain.local.coachAutoRoutes?.[workspaceId],undefined);
+  // Independent server-side revoke while the extension retains its stale route:
+  // pending native event must remain pending and must not reach DOM.
+  // Resolve the deliberately uncertain prior send in the fixture so it cannot
+  // correctly block this workspace's subsequent review notification.
+  for(const row of Object.values(afterUncertain.local.coachAutoLedger) as any[])
+    if(row.state==="needs_attention")row.state="sent";
+  const liveRoute=afterUncertain.local.coachAutoRoutes[workspaceId];
+  const sidecarRevoke=await fetch(base+"/browser-notification/revoke",{method:"POST",headers:auth,
+    body:JSON.stringify({workspaceId,nonce:liveRoute.nonce})});
+  assert.equal(sidecarRevoke.status,200);
+  const operation3="codex-op-r4-server-revoked",prompt3=await sha("revoked grant prompt");
+  beginNativeJournal(appStore,{workspaceId,operationId:operation3,workspaceRoot,threadId,promptSha256:prompt3,taskId:"task-r4c",taskSha256:await sha("task c")});
+  publishNativeReceipt(appStore,{workspaceId,operationId:operation3,receipt:{...receipt,payloadSha256:prompt3,
+    turnId:"turn-r4-revoked",reply:"revoked grant reply",replySha256:await sha("revoked grant reply")}});
+  const beforeRevoked=afterUncertain.sent.length;
+  await afterUncertain.send({type:"COACH_AUTO_PUMP"});await afterUncertain.drain();
+  assert.equal(afterUncertain.sent.length,beforeRevoked,"stale/revoked server grant never reaches DOM");
+  const revokedLedger=afterUncertain.local.coachAutoLedger;
+  assert.ok(Object.entries(revokedLedger).some(([key,r]:any)=>key.includes(operation3)&&r.state==="pending"),
+    "revoked grant leaves the exact native event pending: "+JSON.stringify((await afterUncertain.send({type:"COACH_AUTO_STATUS"})).state?.lastCheck));
+  assert.equal(afterUncertain.local.coachAutoRoutes[workspaceId].nonce,liveRoute.nonce,"extension keeps old grant; no automatic reauthorization");
   console.log("COACH_CODEX_NOTIFICATION_INTEGRATION_PASS: real native event -> Sidecar HTTP -> local grant -> autoPump -> exact tab -> DOM receipt; restart/revoke/uncertain/dedup verified");
 } finally {
   if(started)await manager.stop(workspaceId).catch(()=>{});

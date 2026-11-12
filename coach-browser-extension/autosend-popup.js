@@ -168,6 +168,12 @@ for(const [id,type] of [
   }catch{findAuto("auto-feedback").textContent="后台通信失败";}
   await autoStatus();
 });
+findAuto("auto-restore-notification").addEventListener("click",async()=>{
+  const result=await chrome.runtime.sendMessage({type:"COACH_AUTO_RESTORE_NOTIFICATION_TAB",workspaceId:findAuto("auto-workspace").value.trim()})
+    .catch(()=>({ok:false,error:"后台通信失败"}));
+  findAuto("auto-feedback").textContent=result?.ok?(result.message||"已恢复原标签页"):(result?.error||"恢复失败");
+  await autoStatus();
+});
 async function resolveAuto(key,action){
   try {
     const result=await chrome.runtime.sendMessage({type:"COACH_AUTO_RESOLVE",key,action});

@@ -97,6 +97,9 @@ test("Codex App binding entry is explicit and bypasses DSH exact-session claims"
   assert.match(fs.readFileSync(path.join(extension,"popup.html"),"utf8"),/auto-codex-workspace/);
   assert.match(fs.readFileSync(path.join(extension,"autosend-popup.js"),"utf8"),/COACH_AUTO_CODEX_WORKSPACE_BIND/);
   assert.match(workerSource,/COACH_AUTO_CODEX_WORKSPACE_BIND:.*autoOneClick\("codex_workspace",msg\.workspaceId\)/);
+  assert.match(workerSource,/async function autoNotificationGrantCurrent/);
+  assert.match(workerSource,/COACH_AUTO_RESTORE_NOTIFICATION_TAB/);
+  assert.match(fs.readFileSync(path.join(extension,"popup.html"),"utf8"),/auto-restore-notification/);
   assert.match(workerSource,/\/browser-notification\/grant/);
   assert.ok(workerSource.indexOf('if(mode==="codex_workspace")return autoGrantCodexNotification')<workerSource.indexOf('"/bind/start"'));
 });

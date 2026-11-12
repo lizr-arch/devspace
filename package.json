@@ -57,7 +57,8 @@
     "test:doctor-diagnostics": "node --import tsx src/doctor-http-diagnostics.test.ts",
     "test:coach:bridge": "node --import tsx src/coach-routes/bridge-hostile.test.ts && node --import tsx src/coach-routes/bridge-wiring.test.ts && node --import tsx src/coach-routes/route-principal.test.ts",
     "test:coach:multiroute": "node --import tsx src/coach-multiroute.test.ts && node --import tsx src/coach-multiroute.integration.test.ts && node --test src/coach-multiroute-extension.test.cjs",
-    "test:coach:principal": "node --import tsx src/coach-routes/route-principal.test.ts"
+    "test:coach:principal": "node --import tsx src/coach-routes/route-principal.test.ts",
+    "test:coach:codex-notification": "tsx src/coach-codex-notification.integration.test.ts"
   },
   "keywords": [],
   "author": "",

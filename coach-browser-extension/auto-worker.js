@@ -613,6 +613,39 @@ async function autoGrantCodexNotification(tab,url,workspaceId) {
   void autoPump();
   return {ok:true,message:"已授权此 Chat 接收所选 Codex App 工作区的审核通知（仅通知权限）",state:await autoState()};
 }
+async function autoNotificationGrantCurrent(workspaceId,route) {
+  if(route?.grantSource!=="paired_chrome_extension"||route.permission!=="review_notification_only"||
+      !Number.isSafeInteger(route.consentRevision)||!Number.isSafeInteger(route.expiresAt)||route.expiresAt<=Date.now())return false;
+  const pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  if(!pair||!AUTO_TOKEN.test(pair.token))return false;
+  const response=await fetch("http://127.0.0.1:"+pair.port+"/browser-notification/workspaces",{method:"GET",cache:"no-store",headers:{Authorization:"Bearer "+pair.token}}).catch(()=>null);
+  if(!response?.ok)return false;
+  const body=await response.json().catch(()=>null),grant=body?.grants?.find(g=>g?.workspace_id===workspaceId);
+  return !!grant&&grant.chat_url===route.url&&grant.tab_id===route.tabId&&grant.nonce===route.nonce&&
+    grant.consent_revision===route.consentRevision&&grant.expires_at===route.expiresAt&&grant.expires_at>Date.now()&&
+    !grant.revoked_at&&grant.source==="paired_chrome_extension"&&grant.permission==="review_notification_only";
+}
+async function autoRestoreNotificationTab(workspaceId) {
+  if(typeof workspaceId!=="string"||!AUTO_ID.test(workspaceId))return {ok:false,error:"请指定授权工作区"};
+  const routes=await autoTarget(),route=routes[workspaceId],tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0];
+  if(!route||route.grantSource!=="paired_chrome_extension"||!Number.isSafeInteger(tab?.id)||autoCanonical(tab?.url)!==route.url)
+    return {ok:false,error:"请在原授权 Chat 对话中显式恢复；不会自动更换标签页或重新授权"};
+  const pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  if(!pair||!AUTO_TOKEN.test(pair.token))return {ok:false,error:"配对不可用，不能恢复"};
+  const nonce=[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,"0")).join(""),headers={Authorization:"Bearer "+pair.token,"Content-Type":"application/json"};
+  const response=await fetch("http://127.0.0.1:"+pair.port+"/browser-notification/grant",{method:"POST",cache:"no-store",headers,
+    body:JSON.stringify({workspaceId,nonce,url:route.url,tabId:tab.id,createdAt:Date.now()})}).catch(()=>null);
+  if(!response?.ok)return {ok:false,error:"Sidecar 拒绝显式恢复；旧授权不变，未自动重试"};
+  const grant=(await response.json().catch(()=>null))?.grant;
+  if(grant?.workspaceId!==workspaceId||grant?.url!==route.url||grant?.tabId!==tab.id||grant?.nonce!==nonce||
+      grant?.source!=="paired_chrome_extension"||grant?.permission!=="review_notification_only"||
+      !Number.isSafeInteger(grant?.consentRevision)||!Number.isSafeInteger(grant?.expiresAt)||grant.expiresAt<=Date.now())
+    return {ok:false,error:"Sidecar 恢复授权响应不匹配，停止投递"};
+  autoRouteMutationEpoch++;routes[workspaceId]={...route,tabId:tab.id,enabled:true,nonce:grant.nonce,
+    consentRevision:grant.consentRevision,expiresAt:grant.expiresAt};
+  await chrome.storage.local.set({[AUTO_SESSION]:routes});void autoPump();
+  return {ok:true,message:"已由用户显式恢复原授权对话标签页"};
+}
 async function autoBindPoll() {
   const pendingMap=(await chrome.storage.session.get(AUTO_BIND_PENDING))[AUTO_BIND_PENDING]||{};
   const requests=Object.entries(pendingMap);
@@ -745,9 +778,10 @@ async function autoResolveRoutes(){
     // Preserve the explicitly selected tab even if a second tab opens the same
     // conversation. Never choose arbitrarily when the original tab is gone.
     const pinned=matches.find(t=>t.id===target.tabId);
-    const selected=pinned||(matches.length===1?matches[0]:null);
-    const next={...target,tabId:selected&&Number.isSafeInteger(selected.id)?selected.id:null};
-    if(next.tabId!==target.tabId){routes[workspaceId]=next;changed=true;}
+    const selected=target.grantSource==="paired_chrome_extension"?pinned:(pinned||(matches.length===1?matches[0]:null));
+    const next={...target,tabId:selected&&Number.isSafeInteger(selected.id)?selected.id:null,
+      ...(target.grantSource==="paired_chrome_extension"&&!selected?{enabled:false}:{})};
+    if(next.tabId!==target.tabId||next.enabled!==target.enabled){routes[workspaceId]=next;changed=true;}
   }
   if(changed && epoch===autoRouteMutationEpoch &&
      (await chrome.storage.local.get(AUTO_REVOKED))[AUTO_REVOKED]!==true)
@@ -1012,6 +1046,9 @@ async function autoPump() {
     if(!target?.enabled || !autoCanonical(target.url) || !Number.isSafeInteger(target.tabId)) {
       code="route_not_authorized";message="该工作区没有明确授权的 ChatGPT 对话";return;
     }
+    if(target.grantSource==="paired_chrome_extension"&&!await autoNotificationGrantCurrent(deliveryWorkspace,target)) {
+      code="notification_grant_stale";message="Sidecar 通知授权已撤销、过期或更改；事件保留待处理，不会重新授权";return;
+    }
     const tab=await chrome.tabs.get(target.tabId).catch(()=>null);
     if(autoCanonical(tab?.url)!==target.url) {code="wrong_tab";message="已绑定标签页不在原对话";return;}
     // Readiness/injection is safe to repeat: it never edits or submits a message.
@@ -1034,6 +1071,10 @@ async function autoPump() {
       ledger[key]={state:"pending",at:new Date().toISOString(),reason:"绑定会话或授权已变化，取消发送"};
       await autoSaveLedger(ledger);
       code="grant_changed";message="发送前授权或标签页已变化";return;
+    }
+    if(latest.grantSource==="paired_chrome_extension"&&!await autoNotificationGrantCurrent(deliveryWorkspace,latest)) {
+      ledger[key]={state:"pending",at:new Date().toISOString(),reason:"Sidecar 通知授权已撤销、过期或更改；保留待处理"};
+      await autoSaveLedger(ledger);code="notification_grant_stale";message="Sidecar 通知授权已撤销、过期或更改；停止发送";return;
     }
     let result=null;
     try {
@@ -1122,7 +1163,7 @@ chrome.tabs.onRemoved.addListener(tabId=>{
     if(changed&&epoch===autoRouteMutationEpoch)return autoSaveMultiRoutes(multi);
   });
   void autoTarget().then(routes=>{
-    let changed=false;for(const [id,t] of Object.entries(routes))if(t?.tabId===tabId){routes[id]={...t,tabId:null};changed=true;}
+    let changed=false;for(const [id,t] of Object.entries(routes))if(t?.tabId===tabId){routes[id]={...t,tabId:null,...(t.grantSource==="paired_chrome_extension"?{enabled:false}:{})};changed=true;}
     if(changed && epoch===autoRouteMutationEpoch)
       return chrome.storage.local.set({[AUTO_SESSION]:routes});
   });
@@ -1138,6 +1179,7 @@ chrome.runtime.onMessage.addListener((msg,_sender,reply)=>{
     COACH_AUTO_DSH_ONE_CLICK:()=>autoWithBindLock(autoDshOneClick),
     COACH_AUTO_BIND_CHECK:()=>autoWithBindLock(autoBindPoll),
     COACH_AUTO_ENABLE:()=>msg.routeId?autoToggleMulti(true,msg.routeId):autoToggle(true,msg.workspaceId),
+    COACH_AUTO_RESTORE_NOTIFICATION_TAB:()=>autoRestoreNotificationTab(msg.workspaceId),
     COACH_AUTO_PAUSE:()=>msg.routeId?autoToggleMulti(false,msg.routeId):autoToggle(false,msg.workspaceId),
     COACH_AUTO_UNBIND:()=>autoUnbind(msg.workspaceId,msg.routeId),
     COACH_AUTO_MULTI_STATUS:()=>autoState().then(state=>({ok:true,state})),
