@@ -4,8 +4,7 @@
 
 ## 先理解数量
 
-- DevSpace 共有 **61 个独立工具能力**。
-- 因为短命名和兼容命名并存，共有 **68 个可能出现的工具名**。
+- 工具数量不是固定接口：不同配置会启用不同注册表。请以当前服务 `devspace_info` 的 `tools`、schema 指纹和 Connector 实际发现的列表为准；文档不固定编造数量。
 - 以下 7 对名称分别指向同一个能力：
   - `read` / `read_file`
   - `write` / `write_file`
@@ -30,7 +29,7 @@
 
 | Tool                       | Why                                                                             | What                                                                                                  | How                                                                                                                             |
 | -------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `open_workspace`           | 所有本地操作必须先绑定到一个经过批准的目录，避免工具直接接受任意绝对路径。      | 打开 checkout 或 managed worktree，返回 `workspaceId`、根目录、AGENTS.md、技能和授权状态。            | 每个项目目录或 worktree 只调用一次；后续所有工具复用同一 `workspaceId`。只有切换目录、模式、ID 失效或用户要求重开时才再次调用。 |
+| `open_workspace`           | 所有本地操作必须先绑定到一个经过批准的目录，避免工具直接接受任意绝对路径。      | checkout 关联已存在的目录并创建/复用 DevSpace 会话；不创建目录。`mode="worktree"` 会创建真实 managed Git worktree 和会话。返回 `workspaceId`、指令与授权状态。 | 先复用已有 ID；丢失时 `list_workspaces` → `resume_workspace`。无有效会话才以默认 checkout 关联原目录。仅确需并行写入隔离时用 worktree；dirty main、Review、新对话或读取文件不是理由。 |
 | `list_workspaces`          | WebGPT、Connector 或 DevSpace 重连后，模型可能丢失之前的 `workspaceId`。        | 列出仍符合当前根目录策略的最近 Workspace，并标记是否可恢复、路径是否存在、当前分支状态。              | 重连后先调用；找到目标 `workspaceId`，再交给 `resume_workspace`。不要根据历史路径自行重建 worktree。                            |
 | `resume_workspace`         | 恢复旧 Workspace 时必须重新验证当前策略、目录和 Git 状态，不能盲信旧快照。      | 使用持久化 `workspaceId` 恢复 checkout/worktree，重新加载指令和技能，并探测实时分支或 detached 状态。 | 使用 `list_workspaces` 返回的 ID；服务重启后如需 additional roots，必须重新显式授权。                                           |
 | `project_memory_preflight` | 某些仓库需要在新任务开始前读取外部 Project Memory，但不能让它隐式阻断正常工具。 | 向操作员配置的仓库命令发送当前任务，返回限量上下文和 receipt；当前为 SHADOW 模式。                    | 每个新任务调用一次，后续工具带上 `projectMemoryReceiptId`。把结果视为上下文证据，不把 SHADOW 判定当硬权限。                     |

@@ -537,8 +537,8 @@ export function registerWorkspaceCoreTools(
     {
       title: "Open workspace",
       description: config.readOnly
-        ? 'Open a local project directory as a read-only coding workspace. Call this once per project folder or worktree before reading, searching, listing directories, or showing changes. Reuse the returned workspaceId for later calls in the same folder; do not call open_workspace again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. By default this opens the actual checkout; set mode="worktree" when the user asks for an isolated or parallel coding session. Returns a workspaceId, loaded root project instructions, and nested instruction file paths the model should read before working in those directories.'
-        : 'Open a local project directory as a coding workspace. Call this once per project folder or worktree before reading, editing, searching, writing, showing changes, or running commands. Reuse the returned workspaceId for later calls in the same folder; do not call open_workspace again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. By default this opens the actual checkout; set mode="worktree" when the user asks for an isolated or parallel coding session. Returns a workspaceId, loaded root project instructions, and nested instruction file paths the model should read before working in those directories.',
+        ? 'Associate an existing local project directory with a read-only workspace session. This does not create a missing directory or Git worktree. Call once per project folder before reading/searching; reuse workspaceId. For workspaceId recovery, call list_workspaces then resume_workspace. A read-only inspection never requires mode="worktree".'
+        : 'Associate an existing local project directory with a DevSpace workspace session. Checkout mode does not create a directory or Git worktree; it may create/reuse a persisted DevSpace session. Use mode="worktree" only when the user needs isolated parallel writes: this creates a real managed Git worktree and session. For workspaceId recovery, call list_workspaces then resume_workspace. Reuse workspaceId for all later tools. Returns loaded instructions and nested instruction paths.',
       inputSchema: {
         path: z
           .string()
@@ -549,7 +549,7 @@ export function registerWorkspaceCoreTools(
           .enum(["checkout", "worktree"])
           .optional()
           .describe(
-            "Defaults to checkout. Use checkout to work in the actual directory. Use worktree to create an isolated managed Git worktree for parallel work.",
+            "Defaults to checkout and requires an existing directory. Checkout associates the actual directory; worktree creates an isolated managed Git worktree and DevSpace session. Use worktree only for an explicit parallel-write isolation need.",
           ),
         baseRef: z
           .string()
@@ -585,7 +585,12 @@ export function registerWorkspaceCoreTools(
       },
       outputSchema: workspaceContextOutputSchema,
       ...widgetMeta("open_workspace", "workspace"),
-      annotations: { readOnlyHint: true },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     async ({ path, mode, baseRef, task, additionalRoots }) => {
       const startedAt = performance.now();

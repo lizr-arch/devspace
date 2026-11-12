@@ -256,10 +256,27 @@ try {
   );
 
   const missingWorkspaceRoot = join(root, "missing", "workspace");
-  const missingWorkspace = await registry.openWorkspace(missingWorkspaceRoot);
-  assert.equal(missingWorkspace.workspace.root, missingWorkspaceRoot);
-  assert.equal(missingWorkspace.workspace.mode, "checkout");
-  assert.equal((await stat(missingWorkspaceRoot)).isDirectory(), true);
+  await assert.rejects(
+    () => registry.openWorkspace(missingWorkspaceRoot),
+    /Workspace root does not exist/,
+  );
+  await assert.rejects(() => stat(missingWorkspaceRoot));
+
+  const ordinaryFilePath = join(root, "ordinary-file.txt");
+  await writeFile(ordinaryFilePath, "not a directory\n");
+  await assert.rejects(
+    () => registry.openWorkspace(ordinaryFilePath),
+    /Workspace root must be a directory/,
+  );
+
+  await assert.rejects(
+    () => registry.openWorkspace(join(ordinaryFilePath, "child")),
+    (error: unknown) =>
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOTDIR" &&
+      !error.message.includes("Workspace root does not exist"),
+  );
 
   await assert.rejects(
     () => registry.openWorkspace({ path: root, mode: "worktree" }),

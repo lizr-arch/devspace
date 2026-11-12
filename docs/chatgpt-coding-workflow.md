@@ -6,7 +6,10 @@ verification, and show the user what changed.
 
 ## Open One Workspace
 
-ChatGPT should call `open_workspace` once for a project folder:
+Reuse a known `workspaceId` first. If it was lost after reconnect/restart, call
+`list_workspaces`, then `resume_workspace` for the matching resumable session.
+Only when there is no valid session should ChatGPT associate the existing
+checkout with `open_workspace`:
 
 ```json
 {
@@ -14,7 +17,9 @@ ChatGPT should call `open_workspace` once for a project folder:
 }
 ```
 
-The result includes a `workspaceId`. All later file, search, edit, show-changes,
+The checkout directory must already exist; opening it does not create a folder
+or Git worktree. It creates/reuses a DevSpace session and returns a
+`workspaceId`. All later file, search, edit, show-changes,
 and shell calls should reuse that same `workspaceId`.
 
 Do not reopen the same folder unless:
@@ -38,7 +43,9 @@ Use this when the user wants ChatGPT to work in the current checkout.
 
 ## Worktree Mode
 
-Use worktree mode for isolated parallel work:
+Use worktree mode only when the user needs isolated parallel writes (not merely
+because main is dirty, a new conversation started, review is requested, or files
+are being read):
 
 ```json
 {
