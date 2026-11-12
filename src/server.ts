@@ -114,7 +114,7 @@ import { startNativeEventSnapshotRefresher } from "./coach-native-snapshot.js";
 import { publishNativeReceipt } from "./coach-native-events.js";
 import { registerCodexReviewTools } from "./server/tools-codex-review.js";
 import { registerAgentAuditTools } from "./server/tools-agent-audit.js";
-import { registerOpenCodeSessionTestTool } from "./server/tools-opencode-session.js";
+import { registerOpenCodeSessionTestTool, startOpenCodeSessionRecovery } from "./server/tools-opencode-session.js";
 import {
   LiveRequestMonitor,
   ProcessResourceMonitor,
@@ -515,6 +515,9 @@ function createServerWithOwnedState(
     assetReceipts,
     publisher,
     operations,
+    opencodeSendingSessions: new Set<string>(),
+    opencodeSettlingOperations: new Set<string>(),
+    opencodeRecoveryAbort: new AbortController(),
     runtime,
     workspaceApp,
     tasks,
@@ -528,6 +531,8 @@ function createServerWithOwnedState(
     widgetMeta,
     interactiveWidgetMeta,
   };
+
+  const stopOpenCodeRecovery=startOpenCodeSessionRecovery(ctx);
 
   setupExpressRoutes({
     app,
@@ -552,6 +557,8 @@ function createServerWithOwnedState(
       closed = true;
       sidecarRecoveryClosing=true;
       appRecoveryClosing=true;
+      stopOpenCodeRecovery();
+      ctx.opencodeRecoveryAbort.abort();
       nativeOutboundReconciler?.stop();
       nativeEventSnapshotRefresher?.stop();
       if(sidecarRecoveryTimer)clearInterval(sidecarRecoveryTimer);
