@@ -357,6 +357,12 @@ export function exposedToolNames(
       "cancel_job",
     );
   }
+  // This same opt-in gate controls actual registration in tools-opencode-session.
+  // Include the gated tools in the advertised catalog and schema fingerprint so
+  // MCP clients can discover them after the authorized server is upgraded.
+  if (process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID && process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY) {
+    tools.push("opencode_session_observe", "opencode_test_session_send");
+  }
   return tools;
 }
 

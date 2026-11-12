@@ -3,6 +3,7 @@ import {mkdtempSync,realpathSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {OpenCodeSessionAdapter,tryAcquireOpenCodeSessionLock} from "./opencode-session-adapter.js";
+import {exposedToolNames,toolNamesFor} from "./server/server-helpers.js";
 
 const root=mkdtempSync(join(tmpdir(),"opencode-session-adapter-"));
 const canonicalRoot=realpathSync(root);
@@ -78,7 +79,29 @@ try{
   assert.equal(calls.filter(call=>call.method==="POST").length,1,"busy native Session must reject a concurrent prompt");
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://example.com",directory:root,sessionId}),/OPENCODE_BASE_URL_MUST_BE_LOOPBACK/);
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://127.0.0.1:49374",directory:root,sessionId:"not-a-session"}),/OPENCODE_SESSION_ID_INVALID/);
-  console.log("OpenCode Session adapter tests passed: pinned ID, loopback endpoint, exact directory, prompt and completed-turn polling.");
+  const catalogConfig={readOnly:false,minimalTools:false,widgets:"none",gitRemoteWrite:{enabled:false},godotImport:{enabled:false},toolNaming:"short"} as Parameters<typeof exposedToolNames>[0];
+  const savedSession=process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
+  const savedDirectory=process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;
+  try {
+    delete process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
+    delete process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;
+    const ordinaryCatalog=exposedToolNames(catalogConfig,toolNamesFor(catalogConfig));
+    assert.equal(ordinaryCatalog.includes("opencode_session_observe"),false,"ordinary servers must not advertise test-only observer");
+    assert.equal(ordinaryCatalog.includes("opencode_test_session_send"),false,"ordinary servers must not advertise test-only sender");
+    process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID=sessionId;
+    assert.equal(exposedToolNames(catalogConfig,toolNamesFor(catalogConfig)).includes("opencode_session_observe"),false,"both authorization pins are required");
+    process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY=canonicalRoot;
+    const optedInCatalog=exposedToolNames(catalogConfig,toolNamesFor(catalogConfig));
+    for(const tool of ["opencode_session_observe","opencode_test_session_send"]){
+      assert.equal(optedInCatalog.filter(name=>name===tool).length,1,`authorized OpenCode tool ${tool} must appear exactly once in the fingerprinted catalog`);
+    }
+  } finally {
+    if(savedSession===undefined)delete process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
+    else process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID=savedSession;
+    if(savedDirectory===undefined)delete process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;
+    else process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY=savedDirectory;
+  }
+  console.log("OpenCode Session adapter and gated tool discovery catalog tests passed.");
 }finally{
   rmSync(root,{recursive:true,force:true});
 }
