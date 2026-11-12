@@ -79,7 +79,7 @@ try{
   assert.equal(calls.filter(call=>call.method==="POST").length,1,"busy native Session must reject a concurrent prompt");
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://example.com",directory:root,sessionId}),/OPENCODE_BASE_URL_MUST_BE_LOOPBACK/);
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://127.0.0.1:49374",directory:root,sessionId:"not-a-session"}),/OPENCODE_SESSION_ID_INVALID/);
-  const catalogConfig={readOnly:false,minimalTools:false,widgets:"none",gitRemoteWrite:{enabled:false},godotImport:{enabled:false},toolNaming:"short"} as Parameters<typeof exposedToolNames>[0];
+  const catalogConfig={readOnly:false,minimalTools:false,widgets:"none",gitRemoteWrite:{enabled:false},godotImport:{enabled:false},toolNaming:"short"} as unknown as Parameters<typeof exposedToolNames>[0];
   const savedSession=process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
   const savedDirectory=process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;
   try {
