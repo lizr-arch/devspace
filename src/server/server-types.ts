@@ -492,6 +492,9 @@ export interface ServerContext {
   assetReceipts: AssetReceiptStore;
   publisher: ArtifactPublisher;
   operations: OperationRegistry;
+  opencodeSendingSessions: Set<string>;
+  opencodeSettlingOperations: Set<string>;
+  opencodeRecoveryAbort: AbortController;
   runtime: ServiceRuntime;
   workspaceApp: WorkspaceAppBuild | undefined;
   tasks: TaskRunner;
