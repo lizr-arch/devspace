@@ -56,13 +56,13 @@
 
 - 在启用本地测试工具的隔离 DevSpace 实例中，`opencode_session_observe({workspaceId, sessionId, operationId?})` 对配置的单个固定 Session 提供只读观察。它核对 pinned Session ID、canonical workspace directory，从 OpenCode 官方 `session.get`、`session.active` 与 `session.messages` 读取状态/消息；可选 operation 只在同一 workspace 且工具名匹配时返回。观察本身不写 Registry、不发消息、不 interrupt。
 - 状态映射只使用原生证据：active `busy`→`busy`、active `retry`→`blocked`、native outcome `failed/interrupted`→`failed`、active `idle` 或 outcome `succeeded`→`idle`，其余为 `unknown`。工具输出有界最近消息摘要、最近工具 part、activity 时间、读取来源和 freshness；不推测百分比或阶段。
-- `opencode_test_session_send` 仍是同步等待接口。它现在在 POST 前检查原生 Session 是否 busy/retry，并在当前 DevSpace 进程内按 pinned Session 串行化写入。超时仍可能使 Registry 停留 `running`；先调用 `opencode_session_observe` 与 `query_operation` 对账，不能重发同一业务请求。该实现尚未提供快速 enqueue/后台结算，也不声称消除了长任务等待超时。
+- 当前任务分支 WIP 提供 `CREATED → POSTING/UNCERTAIN → ACCEPTED → COMPLETED/FAILED` 的持久化阶段；Registry 中的 `phase` 与观察工具给出的 `operationAssessment` 分开呈现。全 MCP ServerContext 共享单 Session 发送锁；服务级恢复只在 `createServer` 生命周期启动一次，并校验 workspace、canonical directory、Session ID 与 native user message ID。结算使用 Registry compare-and-set；接受凭证持久化模型身份。POST 结果无法确认时保留 `UNCERTAIN` 且禁止重发。此实现尚未通过隔离 DevSpace/Web GPT 长任务与重启 E2E，不代表可用于生产服务。
 - P0 对账实例：operation `webgpt-dispatch-devspace-mcp-events-p0-001-20261112` 在 Registry 仍为 `running` / `sideEffectApplied=false`，但原生 Session outcome 为 `succeeded`、idle event `msg_1cdd747c0001O5DRynFu3WdoR6`，最终 assistant `msg_1cdd727aa001nCQajmckL80tFW` 给出 BLOCKED；其对应 user message 为 `msg_1cdd4835b001EP4xPudFowj4Oq`。这是回执未结算的真实例子，不是可重发的证明。
 - 本轮以真实本机 OpenCode 2.2.7 API 调用适配器观察上述 pinned Session，读到 `status=idle`、model `openai/gpt-6-luna/medium`、last native event `msg_1cdd747c0001O5DRynFu3WdoR6`；这是实时只读 API smoke，不是通过 DevSpace MCP 客户端的长任务 E2E。详见 `.devspace/evidence/opencode-observability-recovery-001/README.md`。
-- 忙碌 Session 拒绝并发 prompt 的适配器测试通过。尚未通过真实长任务中途观察、分段消息更新、enqueue/最终 Registry 自动结算和完整 Web GPT MCP E2E；因此验收状态仍为 `BLOCKED`，不能宣称 `OPENCODE_NATIVE_OBSERVABILITY_READY_FOR_WEBGPT_REVIEW`。
+- 忙碌 Session 拒绝并发 prompt、同时间戳/交错 user 消息边界、无完整 terminal evidence，以及 Registry acceptance/CAS 幂等定向测试通过。异步回执代码仍是未提交 WIP；尚未通过真实长任务中途观察、DevSpace 重启恢复和完整 Web GPT MCP E2E；因此验收状态仍为 `BLOCKED`，不能宣称 `OPENCODE_NATIVE_OBSERVABILITY_READY_FOR_WEBGPT_REVIEW`。本轮状态和可用能力边界见 `.devspace/evidence/opencode-async-final-001/README.md`。
 
 - 本任务历史功能 SHA `4d594fccdbc703cc95fca46993e9d2ef5c51fe06`，历史验收文档 SHA `18e9d54b46af8bf146f4bc3371611ee3397f4bef`；两者不可因新的运行回执而改写历史。不要在无用户授权时 merge/push `main`。
 - 本 runbook 使用**稳定发现入口**，不含 Owner 密码、API Key、Token、Quick Tunnel 临时 URL 等秘密；严禁通过 `read` 整份 OpenCode provider 配置来诊断 Session。
-- 功能仍受“单一授权 Session + 单目录 + 本地 loopback 服务 + 非并发使用”的测试级限制。运行证据不是全面多 Agent 可用性证明。
+- 功能仍受“单一授权 Session + 单目录 + 本地 loopback 服务 + 同 Session 串行发送”的测试级限制。运行证据不是全面多 Agent 可用性证明。
 - 完整测试曾有与适配器无关的 `npm test` exit=1（`src/tria-task-integration.test.ts:536`）；不能把单项测试通过描述为全量 PASS。
 - **避免 Web GPT 下次遗忘：** 在连接该 DevSpace 工作树时，`AGENTS.md` 自动提供此 runbook 链接；新对话应按前面的冷启动合同重新查询真实 runtime。要对所有新会话稳定生效，需经过独立审查后把该两处文档入口合入正式 DevSpace 仓库，并在用户常用 ChatGPT 项目指令中放一条“涉及本地 Agent 时，优先读取 DevSpace AGENTS.md 和此 runbook”的提示。仅依赖聊天历史或模型记忆不具备确定性。

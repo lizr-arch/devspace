@@ -27,6 +27,20 @@ export interface OpenCodeSessionObservation {
   nextSafeAction:string;
 }
 
+export type OpenCodeTurnInspection=
+  | {status:"pending"}
+  | {status:"ambiguous";reason:string}
+  | {status:"failed";assistant:Record<string,unknown>}
+  | {status:"completed";assistant:Record<string,unknown>};
+
+/** Synchronous acquisition prevents async preflight from racing another sender. */
+export function tryAcquireOpenCodeSessionLock(locks:Set<string>,sessionId:string):(()=>void)|null{
+  if(locks.has(sessionId))return null;
+  locks.add(sessionId);
+  let released=false;
+  return()=>{if(released)return;released=true;locks.delete(sessionId);};
+}
+
 export interface OpenCodeApiResponse<T> {
   status:number;
   body:T;
@@ -67,15 +81,19 @@ export class OpenCodeSessionAdapter {
 
   async prompt(text:string):Promise<unknown>{
     if(!text.trim())throw new Error("OPENCODE_PROMPT_EMPTY");
+    const response=await this.requestImpl("POST",`/api/session/${encodeURIComponent(this.options.sessionId)}/prompt`,this.directory,{text});
+    if(response.status===400)throw new Error(`OPENCODE_PROMPT_REJECTED_HTTP_${response.status}`);
+    if(response.status!==200)throw new Error(`OPENCODE_PROMPT_OUTCOME_UNCERTAIN_HTTP_${response.status}`);
+    return unwrapData(response.body);
+  }
+
+  async assertSessionIdle():Promise<void>{
     await this.readSession();
     const active=await this.requestImpl("GET","/api/session/active",this.directory);
     if(active.status!==200)throw new Error(`OPENCODE_ACTIVE_SESSIONS_HTTP_${active.status}`);
     const sessions=unwrapData<Record<string,{type?:string}>>(active.body);
     const state=sessions?.[this.options.sessionId]?.type;
     if(state==="busy"||state==="retry")throw new Error("OPENCODE_SESSION_BUSY_DO_NOT_SEND");
-    const response=await this.requestImpl("POST",`/api/session/${encodeURIComponent(this.options.sessionId)}/prompt`,this.directory,{text});
-    if(response.status!==200)throw new Error(`OPENCODE_PROMPT_HTTP_${response.status}`);
-    return unwrapData(response.body);
   }
 
   async messages():Promise<unknown[]>{
@@ -85,6 +103,25 @@ export class OpenCodeSessionAdapter {
     const data=unwrapData<unknown[]>(response.body);
     if(!Array.isArray(data))throw new Error("OPENCODE_MESSAGES_INVALID");
     return data;
+  }
+
+  /** Correlate a completed turn by its exact accepted user message and sequence boundary. */
+  async inspectTurn(userMessageId:string):Promise<OpenCodeTurnInspection>{
+    const messages=await this.messages() as Array<Record<string,unknown>>;
+    const ordered=messages.filter(isRecord).sort((a,b)=>messageCreated(a)-messageCreated(b));
+    const userIndex=ordered.findIndex(message=>message.id===userMessageId&&message.type==="user");
+    if(userIndex<0)return {status:"pending"};
+    const nextUserIndex=ordered.findIndex((message,index)=>index>userIndex&&message.type==="user");
+    if(nextUserIndex>=0&&messageCreated(ordered[nextUserIndex])===messageCreated(ordered[userIndex]))
+      return {status:"ambiguous",reason:"Adjacent native user messages share a timestamp; reply ordering cannot be proven."};
+    const end=nextUserIndex<0?ordered.length:nextUserIndex;
+    const assistants=ordered.slice(userIndex+1,end).filter(message=>message.type==="assistant");
+    const failed=assistants.find(message=>Boolean(message.error)||message.finish==="error");
+    if(failed)return {status:"failed",assistant:failed};
+    const completed=assistants.filter(message=>typeof (message.time as {completed?:number}|undefined)?.completed==="number"&&message.finish==="stop").at(-1);
+    if(completed)return {status:"completed",assistant:completed};
+    if(nextUserIndex>=0)return {status:"ambiguous",reason:"A later native user message appeared before a terminal assistant reply."};
+    return {status:"pending"};
   }
 
   /** Read only native Session status and bounded recent message evidence. */

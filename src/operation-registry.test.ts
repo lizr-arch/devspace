@@ -61,6 +61,45 @@ test("OperationRegistry idempotency lifecycle", async (t) => {
     }
   });
 
+  await t.test("persists exact native acceptance without marking completion", () => {
+    const opId = "op-native-accepted";
+    registry.recordStart(opId, { workspaceId: "ws-1", toolName: "opencode_test_session_send", requestHash: "hash" });
+    assert.equal(registry.getOperation(opId)?.phase, "CREATED");
+    assert.equal(registry.recordPostStarted(opId), true);
+    assert.equal(registry.getOperation(opId)?.phase, "UNCERTAIN");
+    assert.equal(registry.recordAccepted(opId, { workspaceId: "ws-1", directory: "/authorized", sessionId: "ses_exact", userMessageId: "msg_native_exact", model: { providerID: "openai", id: "gpt-6-luna" } }), true);
+    const record = registry.getOperation(opId);
+    assert.equal(record?.status, "running");
+    assert.equal(record?.sideEffectApplied, true);
+    assert.deepEqual(record?.accepted, { workspaceId: "ws-1", directory: "/authorized", sessionId: "ses_exact", userMessageId: "msg_native_exact", model: { providerID: "openai", id: "gpt-6-luna" } });
+    assert.equal(record?.phase, "ACCEPTED");
+    assert.equal(registry.recordAccepted(opId, { userMessageId: "duplicate" }), false, "acceptance can only be recorded once from CREATED");
+    assert.equal(registry.recordTurnSuccess(opId, "wrong_message", { done: true }), false, "terminal receipt must match exact accepted native ID");
+    assert.equal(registry.recordTurnSuccess(opId, "msg_native_exact", { assistantMessageId: "msg_assistant_exact" }), true);
+    assert.equal(registry.recordTurnFailure(opId, "msg_native_exact", { code: "late" }), false, "duplicate/late settlement cannot overwrite terminal state");
+    assert.deepEqual(registry.getOperation(opId)?.result, { assistantMessageId: "msg_assistant_exact" });
+    assert.equal(registry.getOperation(opId)?.phase, "COMPLETED");
+  });
+
+  await t.test("reopens exact accepted message and model identity after registry restart", () => {
+    const durableDir = mkdtempSync(join(tmpdir(), "devspace-op-restart-"));
+    const before = new OperationRegistry(durableDir);
+    before.recordStart("op-restart-exact", { workspaceId: "ws-restart", toolName: "opencode_test_session_send", requestHash: "hash" });
+    before.recordPostStarted("op-restart-exact");
+    before.recordAccepted("op-restart-exact", { workspaceId: "ws-restart", directory: "/authorized", sessionId: "ses_restart", userMessageId: "msg_restart_exact", model: { providerID: "openai", id: "gpt-6-luna", variant: "medium" } });
+    before.close();
+    const after = new OperationRegistry(durableDir);
+    try {
+      assert.equal(after.getOperation("op-restart-exact")?.phase, "ACCEPTED");
+      assert.deepEqual(after.getOperation("op-restart-exact")?.accepted, { workspaceId: "ws-restart", directory: "/authorized", sessionId: "ses_restart", userMessageId: "msg_restart_exact", model: { providerID: "openai", id: "gpt-6-luna", variant: "medium" } });
+      assert.equal(after.recordTurnSuccess("op-restart-exact", "msg_restart_exact", { assistantMessageId: "msg_restart_reply" }), true);
+      assert.equal(after.getOperation("op-restart-exact")?.phase, "COMPLETED");
+    } finally {
+      after.close();
+      rmSync(durableDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test("handles failure and allows retry", () => {
     const opId = "op-fail-456";
     const reqHash = computeRequestHash("git_commit", { message: "test" });
