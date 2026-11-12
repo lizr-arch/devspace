@@ -52,6 +52,15 @@
 
 ## 运维纪律与固化路径
 
+## 2026-11-12 原生观察与超时恢复补充
+
+- 在启用本地测试工具的隔离 DevSpace 实例中，`opencode_session_observe({workspaceId, sessionId, operationId?})` 对配置的单个固定 Session 提供只读观察。它核对 pinned Session ID、canonical workspace directory，从 OpenCode 官方 `session.get`、`session.active` 与 `session.messages` 读取状态/消息；可选 operation 只在同一 workspace 且工具名匹配时返回。观察本身不写 Registry、不发消息、不 interrupt。
+- 状态映射只使用原生证据：active `busy`→`busy`、active `retry`→`blocked`、native outcome `failed/interrupted`→`failed`、active `idle` 或 outcome `succeeded`→`idle`，其余为 `unknown`。工具输出有界最近消息摘要、最近工具 part、activity 时间、读取来源和 freshness；不推测百分比或阶段。
+- `opencode_test_session_send` 仍是同步等待接口。它现在在 POST 前检查原生 Session 是否 busy/retry，并在当前 DevSpace 进程内按 pinned Session 串行化写入。超时仍可能使 Registry 停留 `running`；先调用 `opencode_session_observe` 与 `query_operation` 对账，不能重发同一业务请求。该实现尚未提供快速 enqueue/后台结算，也不声称消除了长任务等待超时。
+- P0 对账实例：operation `webgpt-dispatch-devspace-mcp-events-p0-001-20261112` 在 Registry 仍为 `running` / `sideEffectApplied=false`，但原生 Session outcome 为 `succeeded`、idle event `msg_1cdd747c0001O5DRynFu3WdoR6`，最终 assistant `msg_1cdd727aa001nCQajmckL80tFW` 给出 BLOCKED；其对应 user message 为 `msg_1cdd4835b001EP4xPudFowj4Oq`。这是回执未结算的真实例子，不是可重发的证明。
+- 本轮以真实本机 OpenCode 2.2.7 API 调用适配器观察上述 pinned Session，读到 `status=idle`、model `openai/gpt-6-luna/medium`、last native event `msg_1cdd747c0001O5DRynFu3WdoR6`；这是实时只读 API smoke，不是通过 DevSpace MCP 客户端的长任务 E2E。详见 `.devspace/evidence/opencode-observability-recovery-001/README.md`。
+- 忙碌 Session 拒绝并发 prompt 的适配器测试通过。尚未通过真实长任务中途观察、分段消息更新、enqueue/最终 Registry 自动结算和完整 Web GPT MCP E2E；因此验收状态仍为 `BLOCKED`，不能宣称 `OPENCODE_NATIVE_OBSERVABILITY_READY_FOR_WEBGPT_REVIEW`。
+
 - 本任务历史功能 SHA `4d594fccdbc703cc95fca46993e9d2ef5c51fe06`，历史验收文档 SHA `18e9d54b46af8bf146f4bc3371611ee3397f4bef`；两者不可因新的运行回执而改写历史。不要在无用户授权时 merge/push `main`。
 - 本 runbook 使用**稳定发现入口**，不含 Owner 密码、API Key、Token、Quick Tunnel 临时 URL 等秘密；严禁通过 `read` 整份 OpenCode provider 配置来诊断 Session。
 - 功能仍受“单一授权 Session + 单目录 + 本地 loopback 服务 + 非并发使用”的测试级限制。运行证据不是全面多 Agent 可用性证明。

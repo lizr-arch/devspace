@@ -11,6 +11,22 @@ export interface OpenCodeSessionIdentity {
   model?:{providerID:string;id:string;variant?:string};
 }
 
+export interface OpenCodeSessionObservation {
+  sessionId:string;
+  directory:string;
+  model?:OpenCodeSessionIdentity["model"];
+  agent?:string;
+  status:"busy"|"idle"|"blocked"|"failed"|"unknown";
+  latestMessage?:{id:string;role:string;createdAt:number;summary:string};
+  latestToolAction?:{name:string;status:string;summary:string};
+  lastActivityAt:number|null;
+  summary:string[];
+  source:string[];
+  observedAt:string;
+  freshnessMs:number;
+  nextSafeAction:string;
+}
+
 export interface OpenCodeApiResponse<T> {
   status:number;
   body:T;
@@ -52,6 +68,11 @@ export class OpenCodeSessionAdapter {
   async prompt(text:string):Promise<unknown>{
     if(!text.trim())throw new Error("OPENCODE_PROMPT_EMPTY");
     await this.readSession();
+    const active=await this.requestImpl("GET","/api/session/active",this.directory);
+    if(active.status!==200)throw new Error(`OPENCODE_ACTIVE_SESSIONS_HTTP_${active.status}`);
+    const sessions=unwrapData<Record<string,{type?:string}>>(active.body);
+    const state=sessions?.[this.options.sessionId]?.type;
+    if(state==="busy"||state==="retry")throw new Error("OPENCODE_SESSION_BUSY_DO_NOT_SEND");
     const response=await this.requestImpl("POST",`/api/session/${encodeURIComponent(this.options.sessionId)}/prompt`,this.directory,{text});
     if(response.status!==200)throw new Error(`OPENCODE_PROMPT_HTTP_${response.status}`);
     return unwrapData(response.body);
@@ -64,6 +85,47 @@ export class OpenCodeSessionAdapter {
     const data=unwrapData<unknown[]>(response.body);
     if(!Array.isArray(data))throw new Error("OPENCODE_MESSAGES_INVALID");
     return data;
+  }
+
+  /** Read only native Session status and bounded recent message evidence. */
+  async observe():Promise<OpenCodeSessionObservation>{
+    const [session,messagesResponse,activeResponse]=await Promise.all([
+      this.readSession(),
+      this.requestImpl("GET",`/api/session/${encodeURIComponent(this.options.sessionId)}/message?limit=50&order=desc`,this.directory),
+      this.requestImpl("GET","/api/session/active",this.directory),
+    ]);
+    if(messagesResponse.status!==200)throw new Error(`OPENCODE_MESSAGES_HTTP_${messagesResponse.status}`);
+    if(activeResponse.status!==200)throw new Error(`OPENCODE_ACTIVE_SESSIONS_HTTP_${activeResponse.status}`);
+    const messages=unwrapData<unknown[]>(messagesResponse.body);
+    const active=unwrapData<Record<string,{type?:string}>>(activeResponse.body);
+    if(!Array.isArray(messages)||!active||typeof active!=="object")throw new Error("OPENCODE_OBSERVATION_INVALID");
+    const ordered=messages.filter(isRecord).sort((a,b)=>messageCreated(a)-messageCreated(b));
+    const latest=ordered.at(-1);
+    const activeType=active[this.options.sessionId]?.type;
+    const pendingTool=ordered.flatMap(message=>Array.isArray(message.content)?message.content.filter(isRecord):[])
+      .reverse().find(part=>part.type==="tool"&&isRecord(part.state)&&part.state.status==="running");
+    const outcome=(session as OpenCodeSessionIdentity&{outcome?:string}).outcome;
+    const status:OpenCodeSessionObservation["status"]=activeType==="busy"?"busy":activeType==="retry"?"blocked":
+      outcome==="failed"||outcome==="interrupted"?"failed":
+      activeType==="idle"||(!activeType&&outcome==="succeeded")?"idle":"unknown";
+    const toolPart=pendingTool??ordered.flatMap(message=>Array.isArray(message.content)?message.content.filter(isRecord):[])
+      .reverse().find(part=>part.type==="tool");
+    const toolState=toolPart&&isRecord(toolPart.state)?toolPart.state:{};
+    const createdAt=latest?messageCreated(latest):0;
+    const observedAt=new Date().toISOString();
+    const activity=Math.max(Number((session as {time?:{updated?:number;busy?:number;idle?:number}}).time?.updated??0),createdAt)||null;
+    const latestMessage=latest?{id:String(latest.id??""),role:String(latest.type??"unknown"),createdAt,
+      summary:messageSummary(latest)}:undefined;
+    const latestToolAction=toolPart?{name:String(toolPart.tool??toolPart.name??"unknown"),
+      status:String(toolState.status??"unknown"),summary:boundedText(toolState.title??toolState.output??toolState.error??"Tool action recorded",500)}:undefined;
+    const current=Date.now();
+    return {sessionId:session.id,directory:this.directory,model:session.model,agent:session.agent,status,latestMessage,
+      latestToolAction,lastActivityAt:activity,summary:ordered.slice(-8).map(messageSummary),
+      source:["OpenCode Session API: session.get","OpenCode Session API: session.status via session.active","OpenCode Session API: session.messages"],
+      observedAt,freshnessMs:activity===null?0:Math.max(0,current-activity),
+      nextSafeAction:status==="busy"||status==="blocked"?"Observe again; do not send a concurrent instruction.":
+        status==="idle"?"A new instruction may be sent through the pinned send tool with a new operationId.":
+          status==="failed"?"Review the latest native messages before deciding whether to retry.":"Status is unknown; reconcile native Session evidence before sending."};
   }
 
   async waitForTurn(userMessageId:string,timeoutMs=180_000):Promise<Record<string,unknown>>{
@@ -88,6 +150,15 @@ export class OpenCodeSessionAdapter {
     }
     throw new Error("OPENCODE_TURN_OUTCOME_UNCERTAIN_TIMEOUT");
   }
+}
+
+function isRecord(value:unknown):value is Record<string,any>{return Boolean(value&&typeof value==="object");}
+function messageCreated(message:Record<string,any>):number{return Number(message.time?.created??0);}
+function boundedText(value:unknown,max:number):string{return String(value??"").replace(/\s+/g," ").slice(0,max);}
+function messageSummary(message:Record<string,any>):string{
+  const text=Array.isArray(message.content)?message.content.filter(isRecord).filter(part=>part.type==="text").map(part=>part.text).join(" "):"";
+  const toolNames=Array.isArray(message.content)?message.content.filter(isRecord).filter(part=>part.type==="tool").map(part=>String(part.tool??part.name??"tool")):[];
+  return boundedText([message.type??"message",toolNames.length?`tools: ${toolNames.join(", ")}`:"",text].filter(Boolean).join(" — "),1000);
 }
 
 function unwrapData<T>(body:unknown):T{
