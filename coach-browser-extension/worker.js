@@ -140,6 +140,45 @@ async function pairNow(port,token,generation=nativePairingGeneration) {
   const status=await feedCheck();
   return {ok:status.online,message:status.message};
 }
+// Inventory must not call autoState/autoPump: even status reconciliation can
+// write the historical ledger. Only raw storage reads and authenticated GETs.
+async function backlogRead(message) {
+  if(message.type==="COACH_BACKLOG_LOCAL") {
+    const raw=(await chrome.storage.local.get("coachAutoLedger")).coachAutoLedger||{};
+    const entries=Object.entries(raw),states={};
+    for(const [,r] of entries)if(r&&typeof r.state==="string")states[r.state]=(states[r.state]||0)+1;
+    return {ok:true,total:entries.length,truncated:entries.length>1000,states,
+      records:entries.slice(0,1000).map(([key,r])=>({key,state:r?.state||"unknown",at:r?.at||"",
+        receiptState:r?.receiptState||"unknown"}))};
+  }
+  const pair=await pairing();
+  if(!pair||!validPort(pair.port)||!TOKEN.test(pair.token))return {ok:false,error:"pairing_required"};
+  let path="/browser-notification/workspaces";
+  if(message.type==="COACH_BACKLOG_PAGE") {
+    if(typeof message.workspaceId!=="string"||!ID.test(message.workspaceId)||
+       !Number.isSafeInteger(message.offset)||message.offset<0||message.offset>999999)
+      return {ok:false,error:"invalid_scope_or_page"};
+    path="/notification-backlog?workspaceId="+encodeURIComponent(message.workspaceId)+"&limit=50&offset="+message.offset;
+  }
+  try {
+    const r=await fetch("http://127.0.0.1:"+pair.port+path,{method:"GET",cache:"no-store",
+      headers:{Authorization:"Bearer "+pair.token},signal:AbortSignal.timeout(5000)});
+    if(!r.ok)return {ok:false,error:"http_"+r.status};
+    const text=await r.text();if(text.length>1024*1024)return {ok:false,error:"oversized_backlog"};
+    const body=JSON.parse(text);
+    if(message.type==="COACH_BACKLOG_SCOPE") {
+      if(!Array.isArray(body.workspaceIds)||body.workspaceIds.some(id=>typeof id!=="string"||!ID.test(id)))
+        return {ok:false,error:"invalid_scope"};
+      return {ok:true,workspaceIds:body.workspaceIds}; // Never expose grant nonces.
+    }
+    if(body.schema!=="DEVSPACE_NOTIFICATION_BACKLOG_V1"||body.readOnly!==true||body.workspaceId!==message.workspaceId||
+       body.offset!==message.offset||body.limit!==50||!Number.isSafeInteger(body.total)||body.total<0||
+       !Array.isArray(body.rows)||body.rows.length>50||body.rows.length!==Math.min(50,Math.max(0,body.total-message.offset))||
+       body.nextOffset!==(message.offset+body.rows.length<body.total?message.offset+body.rows.length:null))
+      return {ok:false,error:"invalid_backlog"};
+    return {ok:true,page:body};
+  } catch {return {ok:false,error:"backlog_unavailable"};}
+}
 async function requestNativePairing(explicit=false) {
   if(nativePairingPromise)return nativePairingPromise;
   const generation=nativePairingGeneration;
@@ -182,6 +221,9 @@ chrome.alarms.onAlarm.addListener(alarm => {
 });
 chrome.runtime.onMessage.addListener((message,_sender,sendResponse) => {
   if (!message || typeof message.type !== "string") return false;
+  if(["COACH_BACKLOG_LOCAL","COACH_BACKLOG_SCOPE","COACH_BACKLOG_PAGE"].includes(message.type)) {
+    void backlogRead(message).then(sendResponse).catch(()=>sendResponse({ok:false,error:"backlog_unavailable"}));return true;
+  }
   if(message.type === "COACH_PAIR") {
     const generation=nativePairingGeneration;
     void pairNow(message.port,message.token,generation).then(sendResponse).catch(()=>sendResponse({ok:false,message:"internal_error"}));
