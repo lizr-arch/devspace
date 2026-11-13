@@ -380,12 +380,16 @@ export class ManagedCoachSidecar {
       return;
     }
     if(req.url==="/browser-notification/workspaces" && req.method==="GET") {
-      if(!entry.pairedExtensionId || origin!==`chrome-extension://${entry.pairedExtensionId}`)
+      // Chrome extension service-worker GET fetches may omit Origin. This route
+      // is read-only and remains bearer-authenticated below; browser-origin
+      // writes (grant/revoke, binding, receipts) still require the exact origin.
+      if(!entry.pairedExtensionId || (origin!==undefined && origin!==`chrome-extension://${entry.pairedExtensionId}`))
         return send(res,403,{error:"notification grant requires paired extension origin"},cors);
       if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
       res.setHeader("cache-control","no-store");
+      const workspaceIds=this.scopeFor(entry);
       const grants=entry.receiptDb?.prepare("SELECT workspace_id,chat_url,tab_id,nonce,consent_revision,expires_at,revoked_at,source,permission FROM browser_notification_grants ORDER BY workspace_id").all() ?? [];
-      return send(res,200,{ok:true,workspaceIds:this.scopeFor(entry),grants},cors);
+      return send(res,200,{ok:true,workspaceIds,grants},cors);
     }
     if(req.method==="POST" && (req.url==="/browser-notification/grant" || req.url==="/browser-notification/revoke")) {
       if(!entry.pairedExtensionId || origin!==`chrome-extension://${entry.pairedExtensionId}`)
@@ -558,7 +562,8 @@ export class ManagedCoachSidecar {
         events:page.map(({row,app})=>{
           if(app)return {...row,event_type:"CODEX_APP_READY_FOR_GPT_REVIEW",app_kind:"native_chatgpt_app_codex",thread_id:app.thread_id,turn_id:app.turn_id,evidence_sha256:app.evidence_sha256};
           const evidence=hasEvidence?entry.database.prepare("SELECT packet_json,evidence_sha256 FROM coach_review_evidence WHERE event_id=?").get(row.event_id) as {packet_json:string;evidence_sha256:string}|undefined:undefined;
-          let report;
+           let report;
+           let notificationTestFields={};
           let deliveryFields={};
           let event_type: string="READY_FOR_GPT_REVIEW";
           if(evidence){
@@ -567,10 +572,16 @@ export class ManagedCoachSidecar {
             report=safeReportOutcome(packet.report);
             const delivery=completionDeliveryType(packet);
             if(!delivery)throw new Error("COACH_DELIVERY_REPORT_INVALID");
-            event_type=delivery;
+             event_type=delivery;
+             if(packet.notificationTest?.schema==="DEVSPACE_NOTIFICATION_SMOKE_V1" &&
+                packet.notificationTest.testOnly===true &&
+                packet.notificationTest.agentExecuted===false &&
+                packet.operationId===row.operation_id && packet.workspaceId===row.workspace_id &&
+                /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(row.operation_id))
+               notificationTestFields={notification_test:"DEVSPACE_NOTIFICATION_SMOKE_V1"};
             if(packet.delivery)deliveryFields={delivery_workspace_id:packet.delivery.workspaceId,delivery_nonce:packet.delivery.nonce};
           }
-          return {...row,event_type,workspace_id:native?row.workspace_id:entry.workspaceId,...deliveryFields,...(report?{report}:{})};
+           return {...row,event_type,workspace_id:native?row.workspace_id:entry.workspaceId,...deliveryFields,...notificationTestFields,...(report?{report}:{})};
         }),
       },cors);
     } catch {

@@ -10,8 +10,8 @@ function message(payload){return new Promise((resolve,reject)=>{
 function render(value){
   latest=value||latest;
   el("status").textContent=latest.online ?
-    "已连接 · 待处理 "+latest.pending+" 项" :
-    (latest.paired ? "已配对但服务不可用" : "尚未配对");
+    "事件服务在线 · 待处理 "+latest.pending+" 项" :
+    (latest.paired ? "事件服务离线（已配对）" : "本机服务尚未配对");
   el("tasks").textContent=latest.events.length ?
     latest.events.map(e=>"#"+e.event_id+" · "+(e.event_type==="PLAN_CONFLICT"?"计划冲突 · ":
       e.event_type==="DSH_MAILBOX_WAKE"?"信箱唤醒 · ":"")+e.operation_id).join("\n") : "无待处理事件";
@@ -22,6 +22,7 @@ async function reload(){
     const state=await message({type:"COACH_STATUS"});
     el("extension-id").textContent=state.extensionId||"—";
     render(state.status);
+    if(typeof autoStatus==="function")await autoStatus();
   }catch{el("feedback").textContent="扩展后台尚未就绪";}
 }
 el("pair").addEventListener("click",async()=>{
@@ -35,7 +36,11 @@ el("pair").addEventListener("click",async()=>{
   await reload();
 });
 el("unpair").addEventListener("click",async()=>{
-  try{await message({type:"COACH_UNPAIR"});}catch{}
+  if(!window.confirm("将清除本机配对和全部本地连接记录；这不等于 Sidecar 已确认撤销远端授权。继续？"))return;
+  try{
+    const result=await message({type:"COACH_UNPAIR"});
+    el("feedback").textContent=result?.ok?"已清除本地配对与连接；远端授权请在 Sidecar 核对。":"清除未完成，请检查连接状态。";
+  }catch{el("feedback").textContent="清除失败：后台通信中断。";}
   el("token").value="";await reload();
 });
 el("pair-native").addEventListener("click",async()=>{
@@ -44,6 +49,7 @@ el("pair-native").addEventListener("click",async()=>{
   await reload();
 });
 el("auto-dsh-one-click").addEventListener("click",async()=>{
+  if(!window.confirm("这是固定历史工作区的旧版连接，会直接绑定当前 Chat 并启用通知。确定继续？"))return;
   try{
     const result=await message({type:"COACH_AUTO_DSH_ONE_CLICK"});
     el("feedback").textContent=result?.ok ? result.message : ("一键绑定失败："+(result?.error||"未知错误"));
@@ -66,5 +72,6 @@ el("copy").addEventListener("click",async()=>{
   try{await navigator.clipboard.writeText(instruction);el("feedback").textContent="已复制，请自行发送到 ChatGPT。";}
   catch{el("feedback").textContent="复制失败，请手动记录事件 ID。";}
 });
-el("open-panel").addEventListener("click",()=>chrome.sidePanel.open({windowId:chrome.windows.WINDOW_ID_CURRENT}).catch(()=>{}));
+el("open-panel").addEventListener("click",()=>chrome.sidePanel.open({windowId:chrome.windows.WINDOW_ID_CURRENT})
+  .catch(()=>{el("feedback").textContent="无法打开任务面板，请检查扩展侧边栏权限。";}));
 void reload();

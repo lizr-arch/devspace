@@ -172,6 +172,21 @@ test("progress and invalid reports never send; conflict reaches only its bound o
  h.setEvents([{...EVENT,event_id:9,report:report("READY_FOR_REVIEW")}]);
  await h.poll();assert.equal(h.messages.length,2);assert.match(h.messages[1].m.instruction,/coach_webgpt_submit_review/);
 });
+test("explicit smoke fixture uses truthful test-only text and real content-script validation without review submission",async()=>{
+ const h=workerHarness(),page=domHarness();
+ h.session.coachPairing={port:8765,token:"A".repeat(43)};
+ h.setEvents([{...EVENT,operation_id:"NOTIFICATION_SMOKE_TEST_unit",notification_test:"DEVSPACE_NOTIFICATION_SMOKE_V1"}]);
+ h.setDelivery((_id,m)=>page.deliver(m.url,m.instruction));
+ await h.msg("COACH_AUTO_BIND",{workspaceId:"ws-qa"});
+ await h.msg("COACH_AUTO_ENABLE",{workspaceId:"ws-qa"});await h.drain();await h.poll();
+ assert.equal(h.messages.length,1);
+ const text=h.messages[0].m.instruction;
+ assert.match(text,/TEST_ONLY/);assert.match(text,/没有执行 Codex 或其他 Agent/);
+ assert.match(text,/不要提交 APPROVED/);
+ assert.doesNotMatch(text,/coach_webgpt_submit_review|codex_agent_submit_review|CLI 已完成任务/);
+ assert.equal((await h.msg("COACH_AUTO_STATUS")).state.summary.sent,1);
+ await h.poll();assert.equal(h.messages.length,1,"never resubmit test fixture");
+});
 test("DOM-submitted receipt is identity-scoped, durable and never requires a second chat send",async()=>{
  const h=workerHarness();
  h.session.coachPairing={port:8765,token:"A".repeat(43)};

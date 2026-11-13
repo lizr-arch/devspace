@@ -81,7 +81,7 @@ function draw(){
     const li=el("li",""),row=el("div","","row"),summary=el("div","");
     summary.append(el("div",t.op,"tag"),el("small","工作区 "+t.workspace+" · "+time(t.at)));
     row.append(summary,el("span",t.status,"status"));
-    const open=el("button","查看审计");
+    const open=el("button","查看本地效率审计");
     open.addEventListener("click",()=>void showAudit(t));
     li.append(row,open);
     taskList.append(li);
@@ -139,7 +139,7 @@ async function refresh(){
   finally{busy=false;}
 }
 pause.addEventListener("click",()=>{
-  paused=!paused;pause.textContent=paused?"继续更新":"暂停更新";
+  paused=!paused;pause.textContent=paused?"继续面板刷新":"暂停面板刷新";
   if(paused){state.textContent="已暂停观察";note.textContent="暂停不会停止本地 Codex。";}
   else void refresh();
 });

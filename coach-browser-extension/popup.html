@@ -61,66 +61,102 @@ footer{font-size:10.5px;color:var(--muted);line-height:1.5;padding:9px 2px 1px}
 </head>
 <body>
 <header>
- <div class="brand"><div class="mark" aria-hidden="true">D</div><div><h1>DevSpace Coach</h1><div class="kicker">Codex × Web GPT 自动协作</div></div></div>
+ <div class="brand"><div class="mark" aria-hidden="true">D</div><div><h1>DevSpace Coach</h1><div class="kicker">通知、会话连接与任务观察</div></div></div>
  <span class="kicker">v<span id="ui-version">—</span></span>
 </header>
 <main>
 <section class="panel" aria-label="当前对话通信">
  <div class="topline"><span class="state-dot" id="auto-connection-dot"></span><strong id="auto-connection-state" role="status">正在检查当前对话</strong></div>
- <p id="auto-current-chat-note">绑定后，Codex 完成任务时自动通知当前 ChatGPT 对话；Web GPT 会独立审核并写回裁决。</p>
-  <button id="auto-one-click" class="primary" disabled>连接当前对话</button>
-   <label for="auto-codex-workspace">明确选择已授权工作区</label>
+ <p id="auto-current-chat-note">正在检查当前标签页与已有连接；不会自动授权或发送绑定请求。</p>
+ <h2>Codex 工作区通知</h2>
+ <p class="muted">把所选工作区的审核通知发到此 Chat。仅授予通知权限，不自动批准审核，也不建立 DSH 会话连接。</p>
+   <label for="auto-codex-workspace">选择 Sidecar 允许授权的工作区</label>
    <select id="auto-codex-workspace" aria-label="Codex App 通知工作区"><option value="">读取 Sidecar 授权范围…</option></select>
    <button id="auto-codex-workspace-bind" class="primary" disabled>本地授权此工作区通知</button>
- <button id="auto-cancel-pending" class="tertiary" hidden>取消这次连接请求</button>
- <p id="auto-one-click-status" role="status">需要在 ChatGPT 中确认工作区授权，不读取聊天历史。</p>
+  <p id="auto-scope-status" role="status">正在读取工作区范围；事件服务在线不代表范围可读。</p>
+  <p class="muted">点击授权后即可自动投递待处理通知。请先确认当前对话和所选工作区。</p>
  <p id="auto-feedback" aria-live="polite"></p>
 </section>
 <div class="quick">
  <span id="status" role="status">检查本机服务…</span>
- <button id="open-panel">查看 Agent 任务</button>
+  <button id="open-panel">任务观察（只读）</button>
 </div>
 <details>
- <summary>审核消息与记录</summary>
+ <summary>DSH 会话连接（与工作区通知不同）</summary>
+ <div class="detail-body">
+  <p class="muted">用于与精确 DSH 会话通信。会向当前 Chat 发送绑定请求，需要 Web GPT 通过 MCP 确认；旧 Sidecar 可能回退到工作区绑定。</p>
+  <p class="muted">候选版已发现精确绑定请求的协议前缀不匹配，尚未修复或实测通过。此入口不作为当前可用性承诺。</p>
+  <button id="auto-one-click" disabled>连接当前对话</button>
+  <button id="auto-cancel-pending" class="tertiary" hidden>取消本地等待（不撤回已发消息）</button>
+  <p id="auto-one-click-status" role="status">不读取聊天历史；已有草稿时不会覆盖。</p>
+ </div>
+</details>
+<details>
+ <summary>管理已有连接</summary>
+ <div class="detail-body">
+  <label for="auto-route-select">明确选择要管理的连接</label>
+  <select id="auto-route-select"><option value="">请选择连接</option></select>
+  <p id="auto-target">未选择连接</p>
+  <p id="auto-status">请选择连接后操作</p>
+  <ul id="auto-routes"></ul>
+  <div class="actions">
+   <button id="auto-enable" disabled>恢复此连接通知</button>
+   <button id="auto-pause" disabled>暂停此连接通知</button>
+   <button id="auto-restore-notification" disabled>重新关联当前原对话标签页</button>
+   <button id="auto-unbind" disabled>撤销此连接</button>
+  </div>
+  <p class="muted">暂停不撤销授权；撤销不删除 Chat。重新关联仅适用于本地通知授权，必须先打开原对话。</p>
+ </div>
+</details>
+<details>
+ <summary>投递诊断与待核实记录</summary>
+ <div class="detail-body">
+  <div class="actions"><button id="auto-refresh">刷新状态（不投递）</button><button id="auto-check">尝试投递队列</button></div>
+  <p class="muted">“尝试投递”可能向已授权对话发送消息，不只是检查连接。不确定的消息不会自动重发。</p>
+  <p id="auto-diagnostic" role="status">尚未检查</p>
+  <p id="auto-count"></p>
+  <ul id="auto-list"></ul>
+ </div>
+</details>
+<details>
+  <summary>事件列表与手动审核备用</summary>
  <div class="detail-body">
   <pre id="tasks">—</pre>
-  <div class="actions"><button id="refresh">刷新</button><button id="copy">复制审核指令</button></div>
+   <div class="actions"><button id="refresh">刷新事件（不投递）</button><button id="copy">复制审核指令（不发送）</button></div>
   <p class="muted">手动复制仅用于故障排查，不是自动通信的必要步骤。</p>
  </div>
 </details>
 <details>
- <summary>高级设置与旧版兼容</summary>
+  <summary>本机配对与故障恢复</summary>
  <div class="detail-body">
-  <p class="muted">日常使用无需填写工作区 ID、端口或配对令牌。以下用于修复连接与旧版 DSH 通信。</p>
+   <p class="muted">配对只连接本机服务，不等于授权 Chat。已配对时无需重复操作。</p>
   <div class="compat">
    <strong>本机 Coach 服务</strong>
-   <div class="actions"><button id="pair-native">从本机安全配对</button><button id="unpair">清除配对</button></div>
+    <div class="actions"><button id="pair-native">从本机安全配对</button><button id="unpair">清除配对及全部本地连接</button></div>
+    <details><summary>手动配对（备用）</summary>
    <label for="port">本机端口</label><input id="port" type="number" min="1" max="65535" value="8765">
    <label for="token">一次性配对令牌</label><input id="token" type="password" autocomplete="off" placeholder="仅故障恢复时填写">
-   <div class="actions"><button id="pair">手动配对</button></div>
+    <div class="actions"><button id="pair">手动配对</button></div>
+    </details>
    <p class="muted">扩展 ID：<span id="extension-id">—</span></p>
    <p id="feedback" aria-live="polite"></p>
   </div>
-  <div class="compat">
-   <strong>旧版 DSH 专用连接</strong>
-   <p class="muted">仅兼容旧的固定工作区方式。通常请使用上方“连接当前对话”，不要重复绑定同一对话。</p>
+  </div>
+</details>
+<details>
+ <summary>旧版兼容（不建议新建）</summary>
+ <div class="detail-body">
+   <div class="compat">
+    <strong>旧版 DSH 专用连接</strong>
+    <p class="muted">使用代码中固定的历史工作区；会直接绑定并启用通知。新连接请使用前面的工作区通知或 DSH 会话连接，不要重复绑定。</p>
    <button id="auto-dsh-one-click">旧版 DSH 绑定</button>
   </div>
   <div class="compat">
-   <strong>工作区与通知控制</strong>
+    <strong>手填工作区绑定（旧版）</strong>
    <label for="auto-workspace">精确工作区 ID</label>
    <input id="auto-workspace" autocomplete="off" placeholder="高级使用">
-   <p id="auto-target">未绑定对话</p>
-   <p id="auto-status">通知未启用</p>
-   <ul id="auto-routes"></ul>
-   <div class="actions">
-    <button id="auto-bind">手动绑定</button><button id="auto-enable">启用通知</button><button id="auto-restore-notification">显式恢复原标签页</button>
-    <button id="auto-pause">暂停通知</button><button id="auto-unbind">解除绑定</button>
-    <button id="auto-check">检查投递</button>
-   </div>
-   <p id="auto-diagnostic" role="status">尚未检查</p>
-   <p id="auto-count"></p>
-   <ul id="auto-list"></ul>
+    <button id="auto-bind">仅保存旧版绑定（通知暂停）</button>
+    <p class="muted">不完成新式授权；保存后可在“管理已有连接”中查看。不要用它绕过工作区授权。</p>
   </div>
  </div>
 </details>

@@ -50,7 +50,15 @@ function extensionHarness(pair:{port:number;token:string}|undefined,shared?:{loc
         if(msg.type==="COACH_AUTO_DELIVER_V6"){sent.push({...msg,tabId:_id});return uncertain?{ok:false,uncertain:true,reason:"simulated transport ambiguity"}:{ok:true,submitted:true};}
         return {ok:false,notSubmitted:true};}},
     scripting:{executeScript:async()=>{}},alarms:{create(){},onAlarm:{addListener(){}}},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}}};
-  const fetchAdapter=async(input:any,init:any={})=>fetch(input,{...init,headers:{...(init.headers??{}),Origin:`chrome-extension://${extId}`}});
+  const fetchAdapter=async(input:any,init:any={})=>{
+    const url=String(input);
+    // Chrome may omit Origin on extension service-worker GET requests. Keep
+    // this exact product request unmodified; other mutation/feed paths retain
+    // the extension-origin behavior covered by the harness.
+    const headers={...(init.headers??{})};
+    if(!url.endsWith("/browser-notification/workspaces"))headers.Origin=`chrome-extension://${extId}`;
+    return fetch(input,{...init,headers});
+  };
   const context=runInNewContext(workerSource,{chrome,fetch:fetchAdapter,crypto:webcrypto,URL,Date,Error,String,Array,Math,Number,Promise,
     setTimeout,clearTimeout,console,structuredClone,TextEncoder,TextDecoder,AbortController}) as unknown as Context;
   const send=(msg:Record<string,unknown>)=>new Promise<any>((resolve,reject)=>{
@@ -74,6 +82,13 @@ try {
   const h=extensionHarness({port,token:started.token});
   const scope=await h.send({type:"COACH_AUTO_NOTIFICATION_SCOPE"});
   assert.equal(scope.ok,true);assert.deepEqual([...scope.workspaceIds],[workspaceId,otherWorkspace]);
+  const noOriginScope=await fetch(base+"/browser-notification/workspaces",{headers:{Authorization:auth.Authorization}});
+  assert.equal(noOriginScope.status,200,"read-only workspace scope accepts the bearer-authenticated Chrome GET without Origin");
+  assert.deepEqual((await noOriginScope.json() as any).workspaceIds,[workspaceId,otherWorkspace]);
+  const noOriginScopeNoAuth=await fetch(base+"/browser-notification/workspaces");
+  assert.equal(noOriginScopeNoAuth.status,401,"missing Origin does not bypass bearer authentication");
+  const wrongOriginScope=await fetch(base+"/browser-notification/workspaces",{headers:{Authorization:auth.Authorization,Origin:"https://attacker.invalid"}});
+  assert.equal(wrongOriginScope.status,403,"a supplied wrong Origin remains rejected");
   const outside=await h.send({type:"COACH_AUTO_CODEX_WORKSPACE_BIND",workspaceId:"ws_not_authorized"});
   assert.equal(outside.code,"WORKSPACE_OUTSIDE_AUTHORIZED_SCOPE");
 
@@ -214,7 +229,25 @@ try {
   assert.ok(Object.entries(revokedLedger).some(([key,r]:any)=>key.includes(operation3)&&r.state==="pending"),
     "revoked grant leaves the exact native event pending: "+JSON.stringify((await afterUncertain.send({type:"COACH_AUTO_STATUS"})).state?.lastCheck));
   assert.equal(afterUncertain.local.coachAutoRoutes[workspaceId].nonce,liveRoute.nonce,"extension keeps old grant; no automatic reauthorization");
-  console.log("COACH_CODEX_NOTIFICATION_INTEGRATION_PASS: real native event -> Sidecar HTTP -> local grant -> autoPump -> exact tab -> DOM receipt; restart/revoke/uncertain/dedup verified");
+  // Administrative smoke fixtures are truthfully marked in the hash-verified
+  // packet and feed. They do not attest to any Agent run or native App turn.
+  const smokeOperation="NOTIFICATION_SMOKE_TEST_http_unit";
+  const smokeBase={workspaceId,operationId:smokeOperation,
+    notificationTest:{schema:"DEVSPACE_NOTIFICATION_SMOKE_V1",testOnly:true,agentExecuted:false}};
+  const smokeSha=await sha(JSON.stringify(smokeBase));
+  const smokeEvent=appStore.recordCompletedWithEvidence({workspaceId,operationId:smokeOperation,evidenceSha256:smokeSha,
+    packetJson:JSON.stringify({...smokeBase,evidenceSha256:smokeSha})});
+  const smokeFeed=await fetch(base+"/events?workspaceId="+workspaceId,{headers:auth}).then(r=>r.json()) as any;
+  assert.equal(smokeFeed.events.find((e:any)=>e.event_id===smokeEvent.event_id)?.notification_test,"DEVSPACE_NOTIFICATION_SMOKE_V1");
+  assert.equal(smokeFeed.events.find((e:any)=>e.operation_id===operation3)?.notification_test,undefined);
+  const malformedOperation="NOTIFICATION_SMOKE_TEST_invalid_marker";
+  const malformedBase={...smokeBase,operationId:malformedOperation,notificationTest:{...smokeBase.notificationTest,agentExecuted:true}};
+  const malformedSha=await sha(JSON.stringify(malformedBase));
+  appStore.recordCompletedWithEvidence({workspaceId,operationId:malformedOperation,evidenceSha256:malformedSha,
+    packetJson:JSON.stringify({...malformedBase,evidenceSha256:malformedSha})});
+  const malformedFeed=await fetch(base+"/events?workspaceId="+workspaceId,{headers:auth}).then(r=>r.json()) as any;
+  assert.equal(malformedFeed.events.find((e:any)=>e.operation_id===malformedOperation)?.notification_test,undefined);
+  console.log("COACH_CODEX_NOTIFICATION_INTEGRATION_PASS: real native event -> Sidecar HTTP -> local grant -> autoPump -> exact tab -> DOM receipt; restart/revoke/uncertain/dedup and truthful smoke projection verified");
 } finally {
   if(started)await manager.stop(workspaceId).catch(()=>{});
   await manager.close().catch(()=>{});appStore.close();rmSync(root,{recursive:true,force:true});

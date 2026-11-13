@@ -298,6 +298,13 @@ function autoValid(e) {
     typeof e.operation_id === "string" && AUTO_ID.test(e.operation_id);
 }
 function autoInstruction(e) {
+  if(e.notification_test==="DEVSPACE_NOTIFICATION_SMOKE_V1" &&
+     /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(e.operation_id))
+    return "请以 Web GPT Coach 身份独立审核这次通知链路测试的身份信息。"+
+      "【TEST_ONLY：仅通知链路测试，不是 Codex 任务完成】本事件由用户授权的本地测试程序创建，没有执行 Codex 或其他 Agent。"+
+      "请仅回复“已收到通知链路测试”并复述事件 ID；不要启动任务、不要提交 APPROVED / REWORK / BLOCKED 裁决、不要修改审核记录。"+
+      "浏览器提交不证明你已收到；本测试不证明 MCP 审核闭环。"+
+      "\n事件 ID："+e.event_id+"\n工作区 ID："+e.workspace_id+"\n测试操作 ID："+e.operation_id;
   if(e.app_kind==="native_chatgpt_app_codex")return "请以 Web GPT Coach 身份独立审核一项由 ChatGPT App 原生 Codex 完成的任务。"+
     "通过 DevSpace MCP 使用 codex_app_thread_read 读取同一工作区和固定原生线程的真实源码差异与上下文，核对冻结 TASK 及测试；"+
     "completion 和浏览器提交回执都不是批准。请用 codex_app_review 为该事件写入有依据的 APPROVED / REWORK / BLOCKED 裁决。"+
@@ -343,7 +350,7 @@ async function autoState() {
     multiRoutes:multi, multiEnabled,
     pendingRouteBinding:ROUTE_GATE?Object.values(await autoMultiPending()):[],
     url:entries.length===1?entries[0][1]?.url||"":entries.length?entries.length+" 个工作区对话已绑定":"",
-    routes:entries.map(([workspaceId,route])=>({workspaceId,url:route?.url||"",enabled:!!route?.enabled,tabReady:Number.isSafeInteger(route?.tabId),grantVerified:typeof route?.nonce==="string" && /^[a-f0-9]{32}$/.test(route.nonce)})),
+    routes:entries.map(([workspaceId,route])=>({workspaceId,url:route?.url||"",enabled:!!route?.enabled,tabReady:Number.isSafeInteger(route?.tabId),grantSource:route?.grantSource||"",grantVerified:typeof route?.nonce==="string" && /^[a-f0-9]{32}$/.test(route.nonce)})),
     version:autoVersion(),lastCheck,
     pendingBinding:Object.values((await chrome.storage.session.get(AUTO_BIND_PENDING))[AUTO_BIND_PENDING]||{}),
     blocking:summary.needs_attention>0 ?
