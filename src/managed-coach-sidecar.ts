@@ -2,6 +2,7 @@ import { RouteBridgeDelivery, type BridgeTransport, type TrustedReply } from "./
 import { RouteAccessController, type RouteAccessAction, type RouteAccessMode, type RoutePrincipal, type RoutePrincipalTarget, type RoutePrincipalVerifier } from "./coach-routes/route-principal.js";
 import { safeReportOutcome } from "./coach-result-contract.js";
 import { notificationBacklog } from "./coach-notification-backlog.js";
+import { requirementProgress,requirementProjectNames } from './coach-requirements.js';
 import { COACH_DELIVERY_SQL, completionDeliveryType } from "./coach-review-events.js";
 import { createHash, timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync, lstatSync, chmodSync, mkdirSync, openSync, writeSync, closeSync, unlinkSync, renameSync, readFileSync } from "node:fs";
@@ -390,7 +391,9 @@ export class ManagedCoachSidecar {
       res.setHeader("cache-control","no-store");
       const workspaceIds=this.scopeFor(entry);
       const grants=entry.receiptDb?.prepare("SELECT workspace_id,chat_url,tab_id,nonce,consent_revision,expires_at,revoked_at,source,permission FROM browser_notification_grants ORDER BY workspace_id").all() ?? [];
-      return send(res,200,{ok:true,workspaceIds,grants},cors);
+      let projectNames:Record<string,string>={};
+      try{projectNames=requirementProjectNames(entry.database,workspaceIds);}catch{/* Optional unverified labels are omitted. */}
+      return send(res,200,{ok:true,workspaceIds,grants,projectNames},cors);
     }
     if(req.method==="POST" && (req.url==="/browser-notification/grant" || req.url==="/browser-notification/revoke")) {
       if(!entry.pairedExtensionId || origin!==`chrome-extension://${entry.pairedExtensionId}`)
@@ -412,10 +415,10 @@ export class ManagedCoachSidecar {
     if (req.method !== "GET") return send(res, 405, { error: "method not allowed" }, cors);
     if (!tokenMatches(entry.token, req.headers.authorization)) return send(res, 401, { error: "unauthorized" }, cors);
     if (req.url === "/health") return send(res, 200, { ok: true, service: SERVICE_NAME, status: "ok" }, cors);
-    if(req.url?.split("?")[0]==="/notification-backlog") {
+    if(["/notification-backlog","/requirement-progress"].includes(req.url?.split("?")[0]??"")) {
       if(!entry.pairedExtensionId)return send(res,403,{error:"paired extension required"},cors);
       if(!this.nativeEventDatabasePath||!entry.receiptDb)return send(res,503,{error:"native backlog unavailable"},cors);
-      const url=new URL(req.url,"http://127.0.0.1"),keys=[...url.searchParams.keys()];
+      const url=new URL(req.url!,"http://127.0.0.1"),keys=[...url.searchParams.keys()];
       if(keys.some(k=>!["workspaceId","limit","offset"].includes(k))||new Set(keys).size!==keys.length)
         return send(res,400,{error:"invalid backlog query"},cors);
       const workspaceId=url.searchParams.get("workspaceId");
@@ -425,7 +428,9 @@ export class ManagedCoachSidecar {
       if(!/^[1-9][0-9]?$/.test(rawLimit)||Number(rawLimit)>50||!/^(0|[1-9][0-9]{0,5})$/.test(rawOffset))
         return send(res,400,{error:"invalid backlog page"},cors);
       res.setHeader("cache-control","no-store");
-      try{return send(res,200,notificationBacklog(entry.database,entry.receiptDb,workspaceId,Number(rawLimit),Number(rawOffset)),cors);}
+      try{return send(res,200,url.pathname==='/requirement-progress'?
+        requirementProgress(entry.database,workspaceId,Number(rawLimit),Number(rawOffset)):
+        notificationBacklog(entry.database,entry.receiptDb,workspaceId,Number(rawLimit),Number(rawOffset)),cors);}
       catch{return send(res,503,{error:"backlog unavailable or evidence integrity failure"},cors);}
     }
     if(req.url?.startsWith("/bind/status?")) {

@@ -781,6 +781,7 @@ export class NativeCodexAgentRunner {
         throw new Error("CODEX_REWORK_STALE_WORKTREE");
       if(input.delivery)this.options.events.assertDeliveryRoute(input.delivery);
       if(!input.internalReview || input.task)verifyTask(input.workspaceRoot,input.workspaceId,input.task);
+      if(!input.internalReview&&input.task)this.options.events.linkRequirementRun(input.workspaceId,input.operationId,input.task);
       if(!input.internalReview){
         prepareTaskResults(input.workspaceRoot,input.task!);
         if(existsSync(join(input.workspaceRoot,reportPath(input.task!,input.operationId))))throw new Error("CODEX_REPORT_ALREADY_EXISTS");

@@ -145,6 +145,13 @@ This exposes diagnostics, workspace discovery/recovery, `open_workspace`,
 `write`, `import_png`, `edit`, `bash`, `publish_artifact`, and background-job
 tools.
 
+## Requirement progress
+
+For the browser extension's user-facing **我的需求与进度** page, see
+[Requirement progress](docs/REQUIREMENT_PROGRESS_20261114.md). It uses explicit
+requirement registration, task ownership and evidence-backed delivery acceptance;
+historical notifications are not automatically treated as requirements.
+
 ## Local Coach Bridge
 
 DevSpace also supports a second path for code inspection when direct MCP access
