@@ -51,7 +51,7 @@ const [a,b]=InMemoryTransport.createLinkedPair();
 await mp.connect(b);await client.connect(a);
 try {
  const names=(await client.listTools()).tools.map(t=>t.name).sort();
- assert.deepEqual(names,["codex_agent_start_rework","codex_agent_submit_review","codex_agent_submit_historical_review","codex_agent_historical_reviews","codex_agent_verify_test","codex_task_freeze","codex_agent_clear_quarantine","codex_agent_evidence","codex_agent_observe","codex_agent_quarantine_status","codex_agent_source_diff","codex_agent_start","codex_agent_status","codex_agent_stop","codex_agent_update_config"].sort());
+  assert.deepEqual(names,["coach_requirement_register","coach_requirement_update","coach_requirement_progress","codex_agent_start_rework","codex_agent_submit_review","codex_agent_submit_historical_review","codex_agent_historical_reviews","codex_agent_verify_test","codex_task_freeze","codex_agent_clear_quarantine","codex_agent_evidence","codex_agent_observe","codex_agent_quarantine_status","codex_agent_source_diff","codex_agent_start","codex_agent_status","codex_agent_stop","codex_agent_update_config"].sort());
  const denied=await client.callTool({name:"codex_agent_start",arguments:{
   workspaceId:"untrusted",operationId:"denied",prompt:"edit",model:"gpt-6-luna",
   reasoningEffort:"none",sandbox:"workspace-write"
@@ -67,7 +67,16 @@ try {
  const input={task:fixtureTask(workspace,"authorized"),workspaceId:"authorized",operationId:"mcp-real",prompt:"mcp-fixture-edit",
   model:"gpt-6-luna",reasoningEffort:"none",sandbox:"workspace-write"} as const;
  const frozen=await client.callTool({name:"codex_task_freeze",arguments:{workspaceId:"authorized",task:input.task}});
- assert.equal(frozen.isError??false,false,JSON.stringify(frozen));
+  assert.equal(frozen.isError??false,false,JSON.stringify(frozen));
+  const requirementSpec={requirementId:'mcp-requirement',title:'用户可读的需求名称',description:'展示真实执行和审核进展',projectName:'隔离测试项目',taskIds:[input.task.taskId],taskNames:{[input.task.taskId]:'验证任务结果'},acceptance:[{id:'a1',title:'完成结果可查证'}]};
+  const deniedRequirement=await client.callTool({name:'coach_requirement_register',arguments:{workspaceId:'untrusted',spec:requirementSpec}});assert.equal(deniedRequirement.isError,true);
+  const registered=await client.callTool({name:'coach_requirement_register',arguments:{workspaceId:'authorized',spec:requirementSpec}});assert.equal(registered.isError??false,false,JSON.stringify(registered));
+  const actionInput={workspaceId:'authorized',requirementId:'mcp-requirement',operationId:'mcp-action',expectedRevision:0,change:{kind:'action',message:'请确认浏览器已加载',reason:'这是需要用户确认的步骤'}};
+  assert.equal((await client.callTool({name:'coach_requirement_update',arguments:actionInput})).isError??false,false);
+  assert.equal((await client.callTool({name:'coach_requirement_update',arguments:actionInput})).isError??false,false,'same operation is idempotent');
+  const progress=await client.callTool({name:'coach_requirement_progress',arguments:{workspaceId:'authorized'}});
+  assert.equal((progress.structuredContent as any).page.rows[0].state,'NEEDS_USER');
+  const resolved=await client.callTool({name:'coach_requirement_update',arguments:{...actionInput,operationId:'mcp-resolve',expectedRevision:1,change:{kind:'resolve_action',resolution:'已收到用户确认'}}});assert.equal(resolved.isError??false,false);
  for(const selector of [{taskId:input.task.taskId},{taskPath:input.task.taskPath},{taskId:input.task.taskId,version:1,expectedSha256:input.task.sha256}]){
   const automatic=await client.callTool({name:"codex_task_freeze",arguments:{workspaceId:"authorized",...selector}});
   assert.equal(automatic.isError??false,false,JSON.stringify(automatic));
@@ -154,7 +163,9 @@ try {
  await readonly.connect(rb);await roclient.connect(ra);
  try {
   assert.deepEqual((await roclient.listTools()).tools.map(x=>x.name).sort(),
-    ["codex_agent_evidence","codex_agent_observe","codex_agent_quarantine_status","codex_agent_source_diff","codex_agent_status"]);
+     ["coach_requirement_progress","codex_agent_evidence","codex_agent_observe","codex_agent_quarantine_status","codex_agent_source_diff","codex_agent_status"]);
+   const page=await roclient.callTool({name:'coach_requirement_progress',arguments:{workspaceId:'authorized'}});assert.equal(page.isError??false,false);assert.equal((page.structuredContent as any).page.rows[0].title,requirementSpec.title);
+   assert.equal(store.requirementProgress('authorized').rows[0].tasks[0].attempts>0,true,'real MCP runner automatically links registered task');
  } finally {await roclient.close();await readonly.close();}
  console.log("COACH006B1_MCP_CLIENT_START_STATUS_EVIDENCE_STOP_AND_RESTART_PASS");
 } finally {

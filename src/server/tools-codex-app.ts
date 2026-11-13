@@ -186,6 +186,7 @@ export function registerSharedCodexAppTools(server:McpServer,ctx:ServerContext):
     const ref=task;
     ctx.coachReviewEvents.registerAppTurn({workspaceId,operationId,workspaceRoot:workspace.root,threadId,
       requestSha256:sha256(effectivePrompt),taskId:ref?.taskId??"read-only",taskSha256:ref?.sha256??sha256("read-only")});
+    if(task)ctx.coachReviewEvents.linkRequirementRun(workspaceId,operationId,task,'codex-app');
     let receipt;
     try{
       receipt=await sendSharedTurn({workspaceId,root:workspace.root,threadId,operationId,prompt:effectivePrompt,sandbox,
@@ -230,6 +231,7 @@ export function registerSharedCodexAppTools(server:McpServer,ctx:ServerContext):
       "\nRead this exact TASK file and comply with its full scope and acceptance criteria. Do not modify .devspace control files.\n"+prompt;
     ctx.coachReviewEvents.registerAppTurn({workspaceId,operationId,workspaceRoot:workspace.root,threadId:prior.thread_id,
       requestSha256:sha256(effectivePrompt),taskId:task.taskId,taskSha256:task.sha256});
+    ctx.coachReviewEvents.linkRequirementRun(workspaceId,operationId,task,'codex-app');
     try{
       const receipt=await sendSharedTurn({workspaceId,root:workspace.root,threadId:prior.thread_id,operationId,prompt:effectivePrompt,
         sandbox:"workspace-write",stateDir:ctx.config.stateDir,onAccepted:turnId=>{ctx.coachReviewEvents.updateAppTurn({workspaceId,operationId,state:"PENDING",turnId});}});
@@ -256,6 +258,7 @@ export function registerSharedCodexAppTools(server:McpServer,ctx:ServerContext):
     const taskFields=nativeJournalTaskFields(task);
     beginNativeJournal(ctx.coachReviewEvents,{workspaceId,operationId,workspaceRoot:workspace.root,threadId,
       promptSha256:sha256(prompt),...taskFields});
+    if(task)ctx.coachReviewEvents.linkRequirementRun(workspaceId,operationId,task,'codex-app');
     let receipt;
     try{
       receipt=await sendNativeOutbound({workspaceId,root:workspace.root,threadId,operationId,prompt,
@@ -289,6 +292,7 @@ export function registerSharedCodexAppTools(server:McpServer,ctx:ServerContext):
     verifyNativeAppOwnership({threadId:prior.thread_id,root:workspace.root});
     beginNativeJournal(ctx.coachReviewEvents,{workspaceId,operationId,workspaceRoot:workspace.root,threadId:prior.thread_id,
       promptSha256:sha256(effectivePrompt),taskId:task.taskId,taskSha256:task.sha256});
+    ctx.coachReviewEvents.linkRequirementRun(workspaceId,operationId,task,'codex-app');
     let receipt;
     try{
       receipt=await sendNativeOutbound({workspaceId,root:workspace.root,threadId:prior.thread_id,operationId,prompt:effectivePrompt,stateDir:ctx.config.stateDir});
@@ -304,4 +308,3 @@ export function registerSharedCodexAppTools(server:McpServer,ctx:ServerContext):
       structuredContent:{result:"Native App REWORK receipt",receipt,reviewPublication:published}};
   });
 }
-

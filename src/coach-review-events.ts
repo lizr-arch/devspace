@@ -1,4 +1,5 @@
 import { safeReportOutcome, type ReportOutcome } from "./coach-result-contract.js";
+import {initializeRequirements,createRequirement,changeRequirement,requirementProgress,linkRequirementRun} from './coach-requirements.js';
 /** Native DevSpace coach event store; no project-local experiment DB. */
 import { chmodSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -214,11 +215,16 @@ export class CoachReviewEventStore {
       if(!hf.has("current_fingerprint_algorithm"))
         this.db.exec("ALTER TABLE coach_historical_reviews ADD COLUMN current_fingerprint_algorithm TEXT NOT NULL DEFAULT 'full-snapshot-v1'");
       this.db.pragma("user_version = 5");
+      initializeRequirements(this.db);
     }).immediate();
   }
   /** Save initial selection for exact run scope. Idempotent only for identical
    * inputs; no cross-workspace model changes or silent downgrade.
    */
+  createRequirement(workspaceId:string,spec:Parameters<typeof createRequirement>[2]) {return createRequirement(this.db,workspaceId,spec);}
+  changeRequirement(input:Parameters<typeof changeRequirement>[1]) {return changeRequirement(this.db,input);}
+  requirementProgress(workspaceId:string,limit=50,offset=0) {return requirementProgress(this.db,workspaceId,limit,offset);}
+  linkRequirementRun(workspaceId:string,operationId:string,task:Parameters<typeof linkRequirementRun>[3],source:Parameters<typeof linkRequirementRun>[4]='codex-cli') {return linkRequirementRun(this.db,workspaceId,operationId,task,source);}
   recordRunConfig(workspaceId:string,operationId:string,selection:CodexSelection):StoredCodexConfig {
     if(!ID.test(workspaceId)||!ID.test(operationId))throw new TypeError("COACH_CONFIG_INVALID_SCOPE");
     validateCodexSelection(selection);

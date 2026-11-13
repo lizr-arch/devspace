@@ -268,6 +268,7 @@ export function exposedToolNames(
     "get_agent_efficiency_audit",
     "codex_agent_historical_reviews",
     "coach_realtime_status",
+    "coach_requirement_progress",
   ];
   if (!config.readOnly) {
     tools.splice(3, 0, "publish_artifact");
@@ -314,6 +315,8 @@ export function exposedToolNames(
       "coach_route_admin",
       "coach_webgpt_acknowledge_turn",
       "codex_task_freeze",
+      "coach_requirement_register",
+      "coach_requirement_update",
       "codex_agent_start",
       "codex_app_thread_create",
       "codex_app_thread_open",
@@ -435,6 +438,7 @@ export function processMemorySnapshot(): {
 }
 
 export function requiredCapabilityForTool(tool: string): ToolCapability {
+  if (["coach_requirement_register", "coach_requirement_update"].includes(tool)) return "workspace.write";
   if (
     [
       "write",

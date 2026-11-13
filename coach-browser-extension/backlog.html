@@ -1,14 +1,21 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DevSpace · 通知与审核待办</title>
+<title>DevSpace · 我的需求与进度</title>
 <style>
 :root{font:14px system-ui;color-scheme:light dark}body{max-width:1200px;margin:24px auto;padding:0 20px}h1{font-size:22px}p{line-height:1.6}.muted{color:GrayText}button,select,textarea{font:inherit;padding:8px;margin:4px}textarea{display:block;width:min(95%,640px)}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:10px;border:1px solid GrayText;text-align:left;overflow-wrap:anywhere;min-width:100px}td:first-child,th:first-child{min-width:30px}pre{white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid GrayText;padding:16px}label{display:inline-block}#status{font-weight:600}
 </style></head><body>
-<h1>通知与审核待办 <small>只读 · 归档预览</small></h1>
-<p>执行状态、浏览器投递和 GPT 审核分别显示。已发送不等于已审核；REWORK / BLOCKED 不等于任务完成。</p>
-<p class="muted">本页不归档、不删除、不重发、不授权、不读取聊天内容。范围外记录仅来自本地账本，服务端状态未知；没有 DOM 回执不代表肯定没发。</p>
-<label>服务端工作区 <select id="workspace"><option value="">请选择（不会自动选择）</option></select></label>
-<button id="refresh">刷新只读快照</button><button id="previous" disabled>上一页</button><button id="next" disabled>下一页</button>
+<h1>我的需求与进度</h1>
+<p>查看你的需求、当前进展、交付结果，以及需要你处理的事项。本页只查看，不会启动或修改任务。</p>
+<aside class="guide"><strong>第一次使用？从这里开始</strong><ol><li>选择下面的项目空间，读取它的最新记录。</li><li>查看每张卡片中的「当前进展」和「下一步建议」。</li><li>想新增或补充需求？回到原来的对话中告诉助手；这里不是提交需求的入口。</li></ol><p>只展示明确登记的需求。旧任务不会自动归类；没有可靠依据时会显示「进度待确认」，不会估算完成百分比。</p></aside>
+<label>项目空间 <select id="workspace" aria-describedby="workspace-help"><option value="">选择项目空间</option></select></label>
+<p id="workspace-help" class="muted">只列出已授权的空间。有一致登记名称的项目会显示名称，其他空间暂用编号；不确定选哪个时，可把编号发给原对话中的助手确认，无需重新授权。</p>
+<button id="refresh">更新进度</button><button id="requirement-previous" disabled>上一页需求</button><button id="requirement-next" disabled>下一页需求</button>
+<label>查看 <select id="requirement-filter"><option value="all">本页全部需求</option><option value="attention">需要我处理</option><option value="active">尚未完成</option><option value="completed">已完成</option></select></label>
+<p id="progress-status" role="status">正在连接…</p>
+<p id="progress-summary" class="muted"></p><section id="progress-cards" aria-label="已记录任务进度"></section>
+<details id="technical"><summary>技术详情与历史记录（排障用）</summary>
+<p>这里展示底层通知记录，不是需求数量。已发送不等于已完成；旧记录和测试通知不会计入上方任务卡片。</p>
+<button id="previous" disabled>上一页记录</button><button id="next" disabled>下一页记录</button>
 <p id="status" role="status">正在读取本地账本及可选范围…</p><p id="counts"></p>
 <label>显示分组 <select id="filter"><option value="all">全部已读取记录</option><option value="server">服务端当前页（含已裁决）</option><option value="review">服务端待审核（不含测试 / 计划冲突）</option><option value="reviewed">服务端已有裁决</option><option value="conflict">计划冲突</option><option value="outside">本地范围外</option><option value="pending">本地待投递</option><option value="test">已核验 TEST_ONLY</option></select></label>
 <div class="scroll"><table><thead><tr><th>选择</th><th>身份 / 时间</th><th>范围 / 来源</th><th>执行</th><th>投递</th><th>审核</th></tr></thead><tbody id="rows" style="white-space:pre-line"></tbody></table></div>
@@ -16,4 +23,6 @@
 <p>仅预览当前快照中勾选的记录；刷新、翻页或切换筛选会清除选择与旧预览。范围外条目不能借此获得服务端访问权限。</p>
 <label for="reason">归档理由</label><textarea id="reason" rows="2" maxlength="500" placeholder="填写本次预览的理由"></textarea>
 <button id="preview">生成预览（不执行）</button><p id="preview-status" role="status"></p><pre id="preview-output">尚未生成预览。本版本没有“执行归档”入口。</pre>
+</details>
+<style>.guide,.progress-card{border:1px solid GrayText;border-radius:12px;padding:16px;margin:16px 0}.guide p{margin-bottom:0}li{margin:8px 0}summary{cursor:pointer;padding:16px 0;font-weight:600}.progress-card h2{font-size:17px;margin-top:0}.progress-card p{margin:8px 0}.reference{overflow-wrap:anywhere;font-size:12px}.progress-card strong{font-weight:650}#progress-status{font-weight:600}button,select{min-height:44px}select{max-width:100%}aside ol{padding-left:24px}</style>
 <script src="backlog-model.js"></script><script src="backlog.js"></script></body></html>

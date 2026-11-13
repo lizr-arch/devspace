@@ -6,6 +6,7 @@ import { resultOutputSchema, type ServerContext } from "./server-types.js";
 import { registerAppTool, textBlock } from "./server-helpers.js";
 import { guardedClearQuarantine, assessGuardian } from "../coach-agent-guardian.js";
 import { CODEX_MODELS, CODEX_EFFORTS } from "../coach-model-policy.js";
+import {requirementSpecSchema,requirementChangeSchema} from '../coach-requirements.js';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const operation=id;
@@ -13,9 +14,24 @@ const optionalError=z.unknown().optional();
 
 export function registerCodexAgentTools(server:McpServer,ctx:ServerContext):void {
   const {config,workspaces,coachReviewEvents,getNativeCodexRunner}=ctx;
+  registerAppTool(server,'coach_requirement_progress',{
+    title:'Read user requirement progress',description:'Read explicit requirements, linked tasks, real execution/review status and recorded delivery. Legacy notifications are not requirements.',
+    inputSchema:{workspaceId:id,limit:z.number().int().min(1).max(50).default(50),offset:z.number().int().min(0).max(999999).default(0)},outputSchema:resultOutputSchema({page:z.unknown().optional(),error:optionalError}),
+    _meta:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({workspaceId,limit,offset})=>{workspaces.getWorkspace(workspaceId);return {content:[textBlock('Recorded requirement progress; no changes applied.')],structuredContent:{result:'ok',page:coachReviewEvents.requirementProgress(workspaceId,limit,offset)}};});
   if(!config.readOnly) {
+    registerAppTool(server,'coach_requirement_register',{
+      title:'Register a user requirement',description:'Record user-approved title, original requirement, project name, acceptance criteria and required task IDs. Metadata only: does not authorize or execute work. IDs and spec are immutable; identical retries are safe. Never invent user approval or infer legacy task ownership.',
+      inputSchema:{workspaceId:id,spec:requirementSpecSchema},outputSchema:resultOutputSchema({requirement:z.unknown().optional(),error:optionalError}),
+      _meta:{},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    },async({workspaceId,spec})=>{workspaces.getWorkspace(workspaceId);return {content:[textBlock('Requirement registered; no task started.')],structuredContent:{result:'registered',requirement:coachReviewEvents.createRequirement(workspaceId,spec)}};});
+    registerAppTool(server,'coach_requirement_update',{
+      title:'Record requirement linkage, user action or delivery',description:'Metadata only. Link each planned operation (including retries/rework) to a required frozen task before launch; no execution authorization. action records concrete user steps and reasons, never guessed from BLOCKED. resolve_action records resolution, grants no permission. deliver requires all latest linked tasks to have hash-verified completion evidence and matching APPROVED reviews, all criterion IDs and a user-readable delivery summary. It records assistant delivery acceptance, not fabricated human confirmation. Pass stable operationId and expectedRevision; changed retries/conflicts fail.',
+      inputSchema:{workspaceId:id,requirementId:id,operationId:id,expectedRevision:z.number().int().nonnegative(),change:requirementChangeSchema},outputSchema:resultOutputSchema({requirement:z.unknown().optional(),error:optionalError}),
+      _meta:{},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    },async(input)=>{const workspace=workspaces.getWorkspace(input.workspaceId);if(input.change.kind==='link')verifyTask(workspace.root,input.workspaceId,input.change.task);return {content:[textBlock('Requirement metadata recorded; no task dispatched, approved or replayed.')],structuredContent:{result:'recorded',requirement:coachReviewEvents.changeRequirement(input)}};});
     registerAppTool(server,"codex_task_freeze",{
-      title:"Freeze approved TASK version",description:"Freeze by taskId or exact relative taskPath. Server reads and validates full TASK bytes and computes SHA-256; optional expectedSha256 guards changes. Returns complete workspace-bound task reference. Legacy full task references remain supported.",
+      title:"Freeze approved TASK version",description:"Freeze by taskId or exact relative taskPath. Server reads and validates full TASK bytes and computes SHA-256; optional expectedSha256 guards changes. Returns complete workspace-bound task reference. Legacy full task references remain supported. For user-facing progress, first register the user-approved requirement with coach_requirement_register and its planned task IDs/names; CLI and App launches under those frozen task IDs are then automatically linked, including rework. Metadata never grants execution authority.",
       inputSchema:{workspaceId:id,task:taskReferenceSchema.optional(),taskId:z.string().regex(safeTaskId).optional(),taskPath:z.string().optional(),version:z.number().int().positive().optional(),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).optional()},outputSchema:resultOutputSchema({task:z.unknown().optional(),error:optionalError}),
       _meta:{},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     },async({workspaceId,task,...selection})=>{

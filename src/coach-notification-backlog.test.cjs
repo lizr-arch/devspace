@@ -43,7 +43,7 @@ test('dedicated inventory worker messages never write storage, pair, inject or s
  const context=vm.createContext({chrome,AbortSignal,setTimeout,clearTimeout,Date,URL,fetch:async(url,init)=>{
    history.push({url,method:init.method});assert.equal(init.method,'GET');
    const body=url.includes('/notification-backlog?')?{schema:'DEVSPACE_NOTIFICATION_BACKLOG_V1',readOnly:true,workspaceId:badPage?'other':'ws_a',offset:0,limit:50,total:1,nextOffset:null,rows:[row]}:
-     {workspaceIds:['ws_a'],grants:[{nonce:'DO_NOT_EXPOSE'}]};
+     {workspaceIds:['ws_a'],grants:[{nonce:'DO_NOT_EXPOSE'}],projectNames:{ws_a:'可读项目名',ws_secret:'OUTSIDE_NAME'}};
    return {ok:true,text:async()=>JSON.stringify(body)};
  },importScripts(){}});
  vm.runInContext(fs.readFileSync(path.join(root,'worker.js'),'utf8'),context);
@@ -52,6 +52,7 @@ test('dedicated inventory worker messages never write storage, pair, inject or s
  const localReply=await send({type:'COACH_BACKLOG_LOCAL'});assert.equal(localReply.total,1);
  assert(!JSON.stringify(localReply).includes('SECRET'));assert(!JSON.stringify(localReply).includes('PRIVATE_REASON'));
  const scope=await send({type:'COACH_BACKLOG_SCOPE'});assert.equal(scope.ok,true);assert(!JSON.stringify(scope).includes('DO_NOT_EXPOSE'));
+ assert.equal(scope.projectNames.ws_a,'可读项目名');assert(!JSON.stringify(scope).includes('OUTSIDE_NAME'));
  assert.equal((await send({type:'COACH_BACKLOG_PAGE',workspaceId:'ws_a',offset:0})).ok,true);
  badPage=true;assert.equal((await send({type:'COACH_BACKLOG_PAGE',workspaceId:'ws_a',offset:0})).ok,false);
  assert.equal((await send({type:'COACH_BACKLOG_PAGE',workspaceId:'ws_a',offset:-1})).ok,false);

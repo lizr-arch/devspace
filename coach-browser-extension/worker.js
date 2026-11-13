@@ -154,24 +154,26 @@ async function backlogRead(message) {
   const pair=await pairing();
   if(!pair||!validPort(pair.port)||!TOKEN.test(pair.token))return {ok:false,error:"pairing_required"};
   let path="/browser-notification/workspaces";
-  if(message.type==="COACH_BACKLOG_PAGE") {
+  if(["COACH_BACKLOG_PAGE","COACH_REQUIREMENT_PAGE"].includes(message.type)) {
     if(typeof message.workspaceId!=="string"||!ID.test(message.workspaceId)||
        !Number.isSafeInteger(message.offset)||message.offset<0||message.offset>999999)
       return {ok:false,error:"invalid_scope_or_page"};
-    path="/notification-backlog?workspaceId="+encodeURIComponent(message.workspaceId)+"&limit=50&offset="+message.offset;
+    path=(message.type==="COACH_REQUIREMENT_PAGE"?"/requirement-progress":"/notification-backlog")+"?workspaceId="+encodeURIComponent(message.workspaceId)+"&limit=50&offset="+message.offset;
   }
   try {
     const r=await fetch("http://127.0.0.1:"+pair.port+path,{method:"GET",cache:"no-store",
       headers:{Authorization:"Bearer "+pair.token},signal:AbortSignal.timeout(5000)});
     if(!r.ok)return {ok:false,error:"http_"+r.status};
-    const text=await r.text();if(text.length>1024*1024)return {ok:false,error:"oversized_backlog"};
+    const text=await r.text();if(text.length>(message.type==="COACH_REQUIREMENT_PAGE"?4:1)*1024*1024)return {ok:false,error:"oversized_backlog"};
     const body=JSON.parse(text);
     if(message.type==="COACH_BACKLOG_SCOPE") {
       if(!Array.isArray(body.workspaceIds)||body.workspaceIds.some(id=>typeof id!=="string"||!ID.test(id)))
         return {ok:false,error:"invalid_scope"};
-      return {ok:true,workspaceIds:body.workspaceIds}; // Never expose grant nonces.
+      const projectNames={};
+      for(const id of body.workspaceIds){const name=body.projectNames?.[id];if(typeof name==='string'&&name.trim()&&name.length<=160)projectNames[id]=name;}
+      return {ok:true,workspaceIds:body.workspaceIds,projectNames}; // Never expose grant nonces or unscoped labels.
     }
-    if(body.schema!=="DEVSPACE_NOTIFICATION_BACKLOG_V1"||body.readOnly!==true||body.workspaceId!==message.workspaceId||
+    if(body.schema!==(message.type==="COACH_REQUIREMENT_PAGE"?"DEVSPACE_REQUIREMENT_PROGRESS_V1":"DEVSPACE_NOTIFICATION_BACKLOG_V1")||body.readOnly!==true||body.workspaceId!==message.workspaceId||
        body.offset!==message.offset||body.limit!==50||!Number.isSafeInteger(body.total)||body.total<0||
        !Array.isArray(body.rows)||body.rows.length>50||body.rows.length!==Math.min(50,Math.max(0,body.total-message.offset))||
        body.nextOffset!==(message.offset+body.rows.length<body.total?message.offset+body.rows.length:null))
@@ -221,7 +223,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
 });
 chrome.runtime.onMessage.addListener((message,_sender,sendResponse) => {
   if (!message || typeof message.type !== "string") return false;
-  if(["COACH_BACKLOG_LOCAL","COACH_BACKLOG_SCOPE","COACH_BACKLOG_PAGE"].includes(message.type)) {
+  if(["COACH_BACKLOG_LOCAL","COACH_BACKLOG_SCOPE","COACH_BACKLOG_PAGE","COACH_REQUIREMENT_PAGE"].includes(message.type)) {
     void backlogRead(message).then(sendResponse).catch(()=>sendResponse({ok:false,error:"backlog_unavailable"}));return true;
   }
   if(message.type === "COACH_PAIR") {
