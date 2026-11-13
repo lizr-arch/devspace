@@ -40,3 +40,31 @@ Compare deployed compiled Sidecar against an isolated build of the release tree.
 
 Live smoke evidence is event 258 plus a real DOM receipt and the user's reported
 GPT reply. This is not an independent agent review or an MCP review closure.
+
+## Scoped release validation
+
+Release branch: `release/devspace-coach-0323`, platform-managed worktree
+`/Users/liz/.local/share/opencode/worktree/c16468/devspace-coach-0323-release`.
+The three scoped cherry-picks are `e77a7a9`, `817bc23`, `c77d9ec`.
+The second carries historical dependency-audit documents as well as notification
+code; these are snapshots of the earlier feature tree, not an audit of unchanged
+main dependencies. No dependency upgrade or risk acceptance is included.
+
+- 184 browser test executions passed.
+- Notification HTTP integration, Managed Sidecar, event-store and all 15 trusted
+  route-principal cases passed with production node_modules.
+- Isolated TypeScript build passed; compiled Sidecar and every extension file
+  match the 0.3.23 deployment manifest byte-for-byte.
+- `package-lock.json` is identical to pre-merge main; dependency and devDependency
+  maps in package.json are also identical. Only a test command is added.
+- Full unit command stopped at the external TriaRegna manifest test: “the repository
+  default renderer must stay Compatibility” at `tria-task-integration.test.ts:536`.
+  The same test failed identically against pre-merge production main. This release
+  changes neither that test nor the external project. All 18 subsequent unit
+  commands were run separately and passed. Full-suite green is NOT claimed.
+- Evidence logs: `merge-browser-tests.log`, `merge-unit-tests.log`,
+  `main-baseline-tria-test.log`, `merge-unit-remainder.log`,
+  `merge-unit-remainder-results.json`, `merge-artifact-verification.json` under
+  `/Users/liz/agy/evidence/DEVSPACE_EXTENSION_0323_20261113/`.
+
+No backlog-management code was implemented or old notification state mutated.
