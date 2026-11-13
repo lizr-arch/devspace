@@ -114,6 +114,15 @@ function validPort(port: unknown): asserts port is number {
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError("Invalid loopback port");
 }
 
+function canonicalBrowserNotificationUrl(value:string):string|null {
+  try {
+    const url=new URL(value);
+    if(url.protocol!=="https:"||url.hostname!=="chatgpt.com"||url.port||url.username||url.password||url.search||url.hash)return null;
+    if(!/^\/(?:g\/[A-Za-z0-9_-]{1,128}\/)?c\/[A-Za-z0-9_-]{8,128}\/?$/.test(url.pathname))return null;
+    return url.origin+url.pathname.replace(/\/$/,"");
+  } catch{return null;}
+}
+
 function tokenMatches(expected: Buffer, actual: string | undefined): boolean {
   if (!actual?.startsWith("Bearer ")) return false;
   const encoded = actual.slice(7);
@@ -299,6 +308,11 @@ export class ManagedCoachSidecar {
           "event_id INTEGER PRIMARY KEY,workspace_id TEXT NOT NULL,operation_id TEXT NOT NULL,"+
           "result TEXT NOT NULL CHECK(result='dom_submitted'),recorded_at TEXT NOT NULL)");
         receiptDb.exec("CREATE TABLE IF NOT EXISTS app_delivery_receipts(event_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,operation_id TEXT NOT NULL,result TEXT NOT NULL CHECK(result='dom_submitted'),recorded_at TEXT NOT NULL)");
+        receiptDb.exec("CREATE TABLE IF NOT EXISTS browser_notification_grants("+
+          "workspace_id TEXT PRIMARY KEY,chat_url TEXT NOT NULL,tab_id INTEGER NOT NULL,nonce TEXT NOT NULL UNIQUE,"+
+          "consent_revision INTEGER NOT NULL,created_at TEXT NOT NULL,expires_at INTEGER NOT NULL,"+
+          "revoked_at TEXT,source TEXT NOT NULL CHECK(source='paired_chrome_extension'),"+
+          "permission TEXT NOT NULL CHECK(permission='review_notification_only'))");
       }
       const token = input.pairingToken?Buffer.from(input.pairingToken,"base64url"):
         (this.readPersistedPairingToken()??randomBytes(32));
@@ -363,6 +377,26 @@ export class ManagedCoachSidecar {
       if(!tokenMatches(entry.token,req.headers.authorization))
         return send(res,401,{error:"unauthorized"},cors);
       void this.acceptDeliveryReceipt(entry,req,res,cors);
+      return;
+    }
+    if(req.url==="/browser-notification/workspaces" && req.method==="GET") {
+      // Chrome extension service-worker GET fetches may omit Origin. This route
+      // is read-only and remains bearer-authenticated below; browser-origin
+      // writes (grant/revoke, binding, receipts) still require the exact origin.
+      if(!entry.pairedExtensionId || (origin!==undefined && origin!==`chrome-extension://${entry.pairedExtensionId}`))
+        return send(res,403,{error:"notification grant requires paired extension origin"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      res.setHeader("cache-control","no-store");
+      const workspaceIds=this.scopeFor(entry);
+      const grants=entry.receiptDb?.prepare("SELECT workspace_id,chat_url,tab_id,nonce,consent_revision,expires_at,revoked_at,source,permission FROM browser_notification_grants ORDER BY workspace_id").all() ?? [];
+      return send(res,200,{ok:true,workspaceIds,grants},cors);
+    }
+    if(req.method==="POST" && (req.url==="/browser-notification/grant" || req.url==="/browser-notification/revoke")) {
+      if(!entry.pairedExtensionId || origin!==`chrome-extension://${entry.pairedExtensionId}`)
+        return send(res,403,{error:"notification grant requires paired extension origin"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      if(!entry.receiptDb)return send(res,503,{error:"notification grant store unavailable"},cors);
+      void this.handleBrowserNotificationMutation(entry,req,res,cors,req.url==="/browser-notification/grant"?"grant":"revoke");
       return;
     }
     const routePostUrl = req.url ?? "";
@@ -528,7 +562,8 @@ export class ManagedCoachSidecar {
         events:page.map(({row,app})=>{
           if(app)return {...row,event_type:"CODEX_APP_READY_FOR_GPT_REVIEW",app_kind:"native_chatgpt_app_codex",thread_id:app.thread_id,turn_id:app.turn_id,evidence_sha256:app.evidence_sha256};
           const evidence=hasEvidence?entry.database.prepare("SELECT packet_json,evidence_sha256 FROM coach_review_evidence WHERE event_id=?").get(row.event_id) as {packet_json:string;evidence_sha256:string}|undefined:undefined;
-          let report;
+           let report;
+           let notificationTestFields={};
           let deliveryFields={};
           let event_type: string="READY_FOR_GPT_REVIEW";
           if(evidence){
@@ -537,10 +572,16 @@ export class ManagedCoachSidecar {
             report=safeReportOutcome(packet.report);
             const delivery=completionDeliveryType(packet);
             if(!delivery)throw new Error("COACH_DELIVERY_REPORT_INVALID");
-            event_type=delivery;
+             event_type=delivery;
+             if(packet.notificationTest?.schema==="DEVSPACE_NOTIFICATION_SMOKE_V1" &&
+                packet.notificationTest.testOnly===true &&
+                packet.notificationTest.agentExecuted===false &&
+                packet.operationId===row.operation_id && packet.workspaceId===row.workspace_id &&
+                /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(row.operation_id))
+               notificationTestFields={notification_test:"DEVSPACE_NOTIFICATION_SMOKE_V1"};
             if(packet.delivery)deliveryFields={delivery_workspace_id:packet.delivery.workspaceId,delivery_nonce:packet.delivery.nonce};
           }
-          return {...row,event_type,workspace_id:native?row.workspace_id:entry.workspaceId,...deliveryFields,...(report?{report}:{})};
+           return {...row,event_type,workspace_id:native?row.workspace_id:entry.workspaceId,...deliveryFields,...notificationTestFields,...(report?{report}:{})};
         }),
       },cors);
     } catch {
@@ -571,6 +612,50 @@ export class ManagedCoachSidecar {
       this.browserClaims.set(data.nonce,{entryId:entry.workspaceId,url:data.url,expires:now+600_000});
       send(res,200,{ok:true,expiresSeconds:600},cors);
     } catch {if(!res.headersSent)send(res,400,{error:"invalid binding"},cors);}
+  }
+
+  private async handleBrowserNotificationMutation(entry:Entry,req:IncomingMessage,res:ServerResponse,
+    cors:Record<string,string>,action:"grant"|"revoke"):Promise<void> {
+    try {
+      if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"invalid content type"},cors);
+      let raw="",length=0;
+      for await(const part of req){length+=Buffer.byteLength(part);if(length>1200)return send(res,413,{error:"notification grant too large"},cors);raw+=part.toString("utf8");}
+      const data=JSON.parse(raw) as Record<string,unknown>;
+      if(!data||Array.isArray(data)||typeof data!=="object")return send(res,400,{error:"invalid notification grant"},cors);
+      const expected=action==="grant"?"createdAt,nonce,tabId,url,workspaceId":"nonce,workspaceId";
+      if(Object.keys(data).sort().join(",")!==expected || typeof data.workspaceId!=="string" ||
+         !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(data.workspaceId) ||
+         typeof data.nonce!=="string" || !/^[a-f0-9]{32}$/.test(data.nonce))
+        return send(res,400,{error:"invalid notification grant"},cors);
+      if(action==="grant"&&(!Number.isSafeInteger(data.createdAt)||Math.abs(Date.now()-Number(data.createdAt))>120_000))
+        return send(res,410,{error:"notification nonce expired"},cors);
+      if(!this.scopeFor(entry).includes(data.workspaceId))return send(res,403,{error:"workspace outside authorized sidecar scope"},cors);
+      const db=entry.receiptDb!;
+      if(action==="grant") {
+        const canonical=typeof data.url==="string"?canonicalBrowserNotificationUrl(data.url):null;
+        if(!canonical||canonical!==data.url||!Number.isSafeInteger(data.tabId)||Number(data.tabId)<0)
+          return send(res,400,{error:"invalid notification target"},cors);
+        const now=Date.now(),expires=now+30*24*60*60*1000,createdAt=new Date(now).toISOString();
+        const result=db.transaction(()=>{
+          const duplicate=db.prepare("SELECT workspace_id FROM browser_notification_grants WHERE nonce=?").get(data.nonce);
+          if(duplicate)return {error:"nonce already used" as const};
+          const conflict=db.prepare("SELECT workspace_id FROM browser_notification_grants WHERE workspace_id<>? AND chat_url=? AND revoked_at IS NULL AND expires_at>? ").get(data.workspaceId,canonical,now);
+          if(conflict)return {error:"chat already authorized for another workspace" as const};
+          const prior=db.prepare("SELECT consent_revision FROM browser_notification_grants WHERE workspace_id=?").get(data.workspaceId) as {consent_revision:number}|undefined;
+          const consentRevision=(prior?.consent_revision??0)+1;
+          db.prepare("INSERT INTO browser_notification_grants(workspace_id,chat_url,tab_id,nonce,consent_revision,created_at,expires_at,revoked_at,source,permission) VALUES(?,?,?,?,?,?,?,NULL,'paired_chrome_extension','review_notification_only') ON CONFLICT(workspace_id) DO UPDATE SET chat_url=excluded.chat_url,tab_id=excluded.tab_id,nonce=excluded.nonce,consent_revision=excluded.consent_revision,created_at=excluded.created_at,expires_at=excluded.expires_at,revoked_at=NULL,source=excluded.source,permission=excluded.permission")
+            .run(data.workspaceId,canonical,data.tabId,data.nonce,consentRevision,createdAt,expires);
+          return {grant:{workspaceId:data.workspaceId,url:canonical,tabId:data.tabId,nonce:data.nonce,
+            consentRevision,createdAt,expiresAt:expires,source:"paired_chrome_extension",permission:"review_notification_only"}};
+        })() as {error?:string;grant?:Record<string,unknown>};
+        if(result.error)return send(res,409,{error:result.error},cors);
+        res.setHeader("cache-control","no-store");return send(res,200,{ok:true,grant:result.grant},cors);
+      }
+      const changed=db.prepare("UPDATE browser_notification_grants SET revoked_at=? WHERE workspace_id=? AND nonce=? AND revoked_at IS NULL")
+        .run(new Date().toISOString(),data.workspaceId,data.nonce);
+      if(!changed.changes)return send(res,409,{error:"notification grant unavailable or already revoked"},cors);
+      return send(res,200,{ok:true,revoked:true,workspaceId:data.workspaceId,nonce:data.nonce},cors);
+    } catch {if(!res.headersSent)send(res,400,{error:"invalid notification grant"},cors);}
   }
 
   // ---------------------------------------------------------------------
