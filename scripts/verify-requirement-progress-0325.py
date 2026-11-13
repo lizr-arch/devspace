@@ -62,7 +62,7 @@ for workspace in scope['workspaceIds']:
     assert response_headers['cache-control'] == 'no-store'
     request(url, expected=401)
     request(url, expected=403, extra={**headers, 'Origin': 'https://evil.invalid'})
-    request(url, expected=403, extra={**headers, 'Host': 'evil.invalid'})
+    request(url, expected=400, extra={**headers, 'Host': 'evil.invalid'})
     request(url, expected=405, extra=headers, method='POST')
     for query in ['&limit=51', '&offset=-1', '&archive=true', '&workspaceId=' + workspace]:
         request(url + query, expected=400, extra=headers)
