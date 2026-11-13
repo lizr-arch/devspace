@@ -86,6 +86,23 @@ test("native ChatGPT App Codex event gets a distinct bounded Web GPT review inst
  event.thread_id="another-thread";
  assert.equal(vm.runInContext("autoValid(event)",h.context),false);
 });
+test("Codex App binding entry is explicit and bypasses DSH exact-session claims",()=>{
+  const workerSource=fs.readFileSync(path.join(extension,"auto-worker.js"),"utf8");
+  const pure=workerSource.slice(workerSource.indexOf("function autoShouldUseExact"),workerSource.indexOf("// Exactly one user click"));
+  const h=harness();
+  vm.runInContext(pure,h.context);
+  assert.equal(vm.runInContext('autoShouldUseExact("codex_workspace")',h.context),false);
+  assert.equal(vm.runInContext('autoShouldUseExact("exact")',h.context),true);
+  assert.match(fs.readFileSync(path.join(extension,"popup.html"),"utf8"),/auto-codex-workspace-bind[^>]*>本地授权此工作区通知/);
+  assert.match(fs.readFileSync(path.join(extension,"popup.html"),"utf8"),/auto-codex-workspace/);
+  assert.match(fs.readFileSync(path.join(extension,"autosend-popup.js"),"utf8"),/COACH_AUTO_CODEX_WORKSPACE_BIND/);
+  assert.match(workerSource,/COACH_AUTO_CODEX_WORKSPACE_BIND:.*autoOneClick\("codex_workspace",msg\.workspaceId\)/);
+  assert.match(workerSource,/async function autoNotificationGrantCurrent/);
+  assert.match(workerSource,/COACH_AUTO_RESTORE_NOTIFICATION_TAB/);
+  assert.match(fs.readFileSync(path.join(extension,"popup.html"),"utf8"),/auto-restore-notification/);
+  assert.match(workerSource,/\/browser-notification\/grant/);
+  assert.ok(workerSource.indexOf('if(mode==="codex_workspace")return autoGrantCodexNotification')<workerSource.indexOf('"/bind/start"'));
+});
 test("no token means no fetch and explicit pairing required",async()=>{
  const h=harness();
  await vm.runInContext("feedCheck()",h.context);
