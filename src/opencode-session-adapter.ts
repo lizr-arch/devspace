@@ -28,7 +28,7 @@ export interface OpenCodeSessionObservation {
 }
 
 export type OpenCodeTurnInspection=
-  | {status:"pending"}
+   | {status:"pending";running?:boolean}
   | {status:"ambiguous";reason:string}
   | {status:"failed";assistant:Record<string,unknown>}
   | {status:"completed";assistant:Record<string,unknown>};
@@ -121,7 +121,7 @@ export class OpenCodeSessionAdapter {
     const completed=assistants.filter(message=>typeof (message.time as {completed?:number}|undefined)?.completed==="number"&&message.finish==="stop").at(-1);
     if(completed)return {status:"completed",assistant:completed};
     if(nextUserIndex>=0)return {status:"ambiguous",reason:"A later native user message appeared before a terminal assistant reply."};
-    return {status:"pending"};
+    return {status:"pending",running:assistants.length>0};
   }
 
   /** Read only native Session status and bounded recent message evidence. */

@@ -28,6 +28,8 @@ assert.equal(
   // Pinned deliberately: any change to the exposed tool surface must be an
   // explicit, reviewable bump of TOOL_SCHEMA_REVISION.
 
+  "user-requirement-progress-v1+" +
+  "opencode-requirement-progress-v1+" +
   "devspacemac-approved-asset-intake-p1.5-houdini-security-python-bootstrap-p0-workspace-resume-p0.5-asset-download-timeout-p0-additional-root-permissions-shell-tasks-p0-job-wait-resume-p0.1-task-wait-resume-p0.1-cnb-git-remote-godot-import-v1-git-lifecycle-cleanup-p0.1-coach-feed-p0.2-codex-agent-b1-review-b2-recovery-b3-guardian-os001.2026-10-14+coach-runtime-dynamic-observe-v2+agent-efficiency-audit-v1+coach-realtime-001+coach-webgpt-loop-001+delivery-receipt-001+coach-tool-catalog-v037+coach-sidecar-scope-v1+coach-oneclick-v0310+coach-contract-001+codex-app-shared-001+coach-multiroute-v1+codex-app-autowake-001+native-outbound-001+cli-delivery-scope-v1+coach-historical-review-001+workspace-checkout-existing-dir-v1",
 
 );
@@ -416,12 +418,13 @@ async function testPublicExternalClientProbe(
     // This probe creates an in-process server from the current source; it does
     // not query production. Lock the source registry surface and the workspace
     // semantics relevant to this contract, rather than a stale historical
-    // count (the current registered surface is 106 tools).
-    assert.equal(probe.toolNames?.length, 106);
+    // count (109 tools, including the three explicit requirement tools).
+    assert.equal(probe.toolNames?.length, 109);
     assert.equal(new Set(probe.toolNames).size, probe.toolNames?.length);
     assert.equal(probe.toolNames?.includes("open_workspace"), true);
     assert.equal(probe.toolNames?.includes("resume_workspace"), true);
     for (const approved of [
+      "coach_requirement_register", "coach_requirement_update", "coach_requirement_progress",
       "coach_webgpt_claim_browser_route_exact", "coach_route_state", "coach_route_admin",
       "codex_agent_start", "codex_agent_status", "codex_agent_stop",
       "codex_agent_evidence", "codex_agent_source_diff",
@@ -663,6 +666,7 @@ async function testPublicExternalClientProbeReadOnly(): Promise<void> {
       "coach_delivery_receipt",
       "coach_route_state",
       "coach_sidecar_status",
+      "coach_requirement_progress",
       "codex_agent_observe",
       "codex_agent_status",
       "codex_agent_quarantine_status",
@@ -678,6 +682,8 @@ async function testPublicExternalClientProbeReadOnly(): Promise<void> {
       "get_agent_efficiency_audit",
     ]);
     assert.equal(probe.toolNames.includes("codex_agent_start"), false);
+    assert.equal(probe.toolNames.includes("coach_requirement_register"), false);
+    assert.equal(probe.toolNames.includes("coach_requirement_update"), false);
     assert.equal(probe.toolNames.includes("codex_agent_clear_quarantine"), false);
     assert.equal(probe.toolNames.includes("git_fetch"), false);
     assert.equal(probe.toolNames.includes("git_merge"), false);

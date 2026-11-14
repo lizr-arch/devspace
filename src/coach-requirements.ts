@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
 import * as z from 'zod/v4';
 import {taskReferenceSchema,safeTaskId,type TaskReference} from './coach-task-contract.js';
+import {readOpenCodeTask} from './opencode-task-progress.js';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const text=(max:number)=>z.string().trim().min(1).max(max).refine(s=>!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s));
@@ -11,7 +12,7 @@ export const requirementSpecSchema=z.object({requirementId:id,title:text(160),de
   taskIds:z.array(z.string().regex(safeTaskId)).min(1).max(50),taskNames:z.record(z.string().regex(safeTaskId),text(160))}).strict().refine(s=>new Set(s.taskIds).size===s.taskIds.length&&new Set(s.acceptance.map(a=>a.id)).size===s.acceptance.length&&Object.keys(s.taskNames).length===s.taskIds.length&&s.taskIds.every(t=>Object.hasOwn(s.taskNames,t)));
 export type RequirementSpec=z.infer<typeof requirementSpecSchema>;
 export const requirementChangeSchema=z.discriminatedUnion('kind',[
-  z.object({kind:z.literal('link'),operationId:id,task:taskReferenceSchema,source:z.enum(['codex-cli','codex-app']).default('codex-cli')}).strict(),
+  z.object({kind:z.literal('link'),operationId:id,task:taskReferenceSchema,source:z.enum(['codex-cli','codex-app','opencode']).default('codex-cli')}).strict(),
   z.object({kind:z.literal('action'),message:text(1200),reason:text(1200)}).strict(),
   z.object({kind:z.literal('resolve_action'),resolution:text(1200)}).strict(),
   z.object({kind:z.literal('deliver'),summary:text(2000),criteria:z.array(z.object({criterionId:id,operationId:id,evidenceSha256:z.string().regex(/^[a-f0-9]{64}$/),explanation:text(1200)}).strict()).min(1).max(30)}).strict(),
@@ -38,14 +39,19 @@ function get(db:Database.Database,workspaceId:string,requirementId:string){
   if(!row)throw Error('REQUIREMENT_NOT_FOUND');
   return {...row,spec:requirementSpecSchema.parse(JSON.parse(row.spec_json))};
 }
-function taskStates(db:Database.Database,row:any){
+function taskStates(db:Database.Database,row:{workspace_id:string;requirement_id:string;spec:RequirementSpec}){
   const links=db.prepare('SELECT * FROM coach_requirement_links WHERE workspace_id=? AND requirement_id=? ORDER BY revision').all(row.workspace_id,row.requirement_id) as any[];
   return row.spec.taskIds.map((taskId:string)=>{
     const attempts=links.filter(l=>JSON.parse(l.task_json).taskId===taskId);
     const latest=attempts.at(-1);
     if(!latest)return {taskId,title:row.spec.taskNames[taskId],state:'NOT_STARTED',attempts:0};
     const ref=taskReferenceSchema.parse(JSON.parse(latest.task_json));
-    const run=latest.source==='codex-app'?db.prepare(`SELECT t.*,e.evidence_sha256,e.thread_id AS event_thread,e.turn_id AS event_turn,
+    const native=latest.source==='opencode'?readOpenCodeTask(db,row.workspace_id,latest.operation_id):null;
+    const nativeFresh=native&&Number.isFinite(Date.parse(native.observed_at))&&Date.now()-Date.parse(native.observed_at)>=0&&Date.now()-Date.parse(native.observed_at)<=60_000;
+    const run=latest.source==='opencode'?(native?{...native,state:native.state==='RUNNING'&&!nativeFresh?'UNCERTAIN':native.state,...db.prepare(`SELECT e.evidence_sha256,p.packet_json,d.decision,d.evidence_sha256 AS review_sha
+      FROM coach_review_events e JOIN coach_review_evidence p ON p.event_id=e.event_id LEFT JOIN coach_review_decisions d ON d.event_id=e.event_id
+      WHERE e.event_id=? AND e.workspace_id=? AND e.operation_id=?`).get(native.event_id,row.workspace_id,latest.operation_id) as any}:null):
+      latest.source==='codex-app'?db.prepare(`SELECT t.*,e.evidence_sha256,e.thread_id AS event_thread,e.turn_id AS event_turn,
       d.decision,d.evidence_sha256 AS review_sha FROM codex_app_turns t
       LEFT JOIN codex_app_review_events e ON e.event_id=t.event_id AND e.workspace_id=t.workspace_id AND e.operation_id=t.operation_id
       LEFT JOIN codex_app_review_decisions d ON d.event_id=e.event_id WHERE t.workspace_id=? AND t.operation_id=?`).get(row.workspace_id,latest.operation_id) as any:
@@ -64,6 +70,8 @@ function taskStates(db:Database.Database,row:any){
         packet.workspaceId===row.workspace_id&&packet.operationId===latest.operation_id&&
         packet.notificationTest?.testOnly!==true&&packet.task?.workspaceId===row.workspace_id&&
         packet.task?.taskId===ref.taskId&&packet.task?.version===ref.version&&packet.task?.sha256===ref.sha256&&packet.task?.taskPath===ref.taskPath;
+      if(latest.source==='opencode')verified=verified&&packet.source==='opencode'&&packet.sessionId===native?.binding.sessionId&&
+        packet.userMessageId===native?.user_message_id&&packet.requestHash===native?.binding.requestHash&&JSON.stringify(packet.task)===JSON.stringify(native?.binding.task);
     }
     const approved=verified&&run.state==='COMPLETED'&&run.decision==='APPROVED'&&run.review_sha===run.evidence_sha256;
     const previous=attempts.at(-2);
@@ -78,7 +86,7 @@ function taskStates(db:Database.Database,row:any){
     return {taskId,title:row.spec.taskNames[taskId],source:latest.source,operationId:latest.operation_id,attempts:attempts.length,
       reworkStarted,
       state:approved?'APPROVED':verified&&run.decision==='REWORK'?'REWORK':verified&&run.decision==='BLOCKED'?'BLOCKED':
-        run?.state==='RUNNING'?'RUNNING':run?.state==='FAILED'?'FAILED':verified?'AWAITING_REVIEW':run?'UNKNOWN':'NOT_STARTED',
+        run?.state==='RUNNING'?'RUNNING':run?.state==='FAILED'?'FAILED':verified?'AWAITING_REVIEW':run||latest.source==='opencode'?'UNKNOWN':'NOT_STARTED',
       evidenceSha256:verified?run.evidence_sha256:null};
   });
 }
@@ -97,7 +105,7 @@ export function createRequirement(db:Database.Database,workspaceId:string,spec:R
 }
 /** Exact registered task ownership applies to initial, continuation and rework
  * launches. No suffix/operation-name heuristics, no retroactive legacy imports. */
-export function linkRequirementRun(db:Database.Database,workspaceId:string,operationId:string,task:TaskReference,source:'codex-cli'|'codex-app'='codex-cli'){
+export function linkRequirementRun(db:Database.Database,workspaceId:string,operationId:string,task:TaskReference,source:'codex-cli'|'codex-app'|'opencode'='codex-cli'){
   task=taskReferenceSchema.parse(task);
   if(task.workspaceId!==workspaceId)throw Error('REQUIREMENT_TASK_SCOPE_MISMATCH');
   return db.transaction(()=>{
