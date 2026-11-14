@@ -1,4 +1,5 @@
 import { safeReportOutcome, type ReportOutcome } from "./coach-result-contract.js";
+import {initializeOpenCodeTasks,beginOpenCodeTask,readOpenCodeTask,acceptOpenCodeTask,finishOpenCodeTask,markOpenCodeTaskRunning,markOpenCodeTaskUncertain,type OpenCodeTaskBinding} from './opencode-task-progress.js';
 import {initializeRequirements,createRequirement,changeRequirement,requirementProgress,linkRequirementRun} from './coach-requirements.js';
 /** Native DevSpace coach event store; no project-local experiment DB. */
 import { chmodSync, mkdirSync, realpathSync, statSync } from "node:fs";
@@ -216,12 +217,40 @@ export class CoachReviewEventStore {
         this.db.exec("ALTER TABLE coach_historical_reviews ADD COLUMN current_fingerprint_algorithm TEXT NOT NULL DEFAULT 'full-snapshot-v1'");
       this.db.pragma("user_version = 5");
       initializeRequirements(this.db);
+      initializeOpenCodeTasks(this.db);
     }).immediate();
   }
   /** Save initial selection for exact run scope. Idempotent only for identical
    * inputs; no cross-workspace model changes or silent downgrade.
    */
   createRequirement(workspaceId:string,spec:Parameters<typeof createRequirement>[2]) {return createRequirement(this.db,workspaceId,spec);}
+  beginOpenCodeTask(binding:OpenCodeTaskBinding) {return this.db.transaction(()=>{
+    beginOpenCodeTask(this.db,binding);
+    linkRequirementRun(this.db,binding.workspaceId,binding.operationId,binding.task,'opencode');
+  }).immediate();}
+  getOpenCodeTask(workspaceId:string,operationId:string) {return readOpenCodeTask(this.db,workspaceId,operationId);}
+  acceptOpenCodeTask(workspaceId:string,operationId:string,userMessageId:string) {return acceptOpenCodeTask(this.db,workspaceId,operationId,userMessageId);}
+  markOpenCodeTaskRunning(workspaceId:string,operationId:string,userMessageId:string) {return markOpenCodeTaskRunning(this.db,workspaceId,operationId,userMessageId);}
+  markOpenCodeTaskUncertain(workspaceId:string,operationId:string) {return markOpenCodeTaskUncertain(this.db,workspaceId,operationId);}
+  finishOpenCodeTask(workspaceId:string,operationId:string,userMessageId:string,state:'COMPLETED'|'FAILED',eventId?:number) {return finishOpenCodeTask(this.db,workspaceId,operationId,userMessageId,state,eventId);}
+  recordOpenCodeCompletion(workspaceId:string,operationId:string,userMessageId:string,packet:Record<string,unknown>) {
+    let created=false;
+    const result=this.db.transaction(()=>{
+      const run=readOpenCodeTask(this.db,workspaceId,operationId);
+      if(!run||run.user_message_id!==userMessageId)throw Error('OPENCODE_TASK_ACCEPTANCE_REQUIRED');
+      if(packet.workspaceId!==workspaceId||packet.operationId!==operationId||packet.source!=='opencode'||packet.userMessageId!==userMessageId||
+        packet.sessionId!==run.binding.sessionId||packet.requestHash!==run.binding.requestHash||JSON.stringify(packet.task)!==JSON.stringify(run.binding.task))throw Error('OPENCODE_TASK_EVIDENCE_IDENTITY');
+      if(run.event_id)return {eventId:run.event_id,evidence:this.getEvidenceByEvent(workspaceId,run.event_id)};
+      const evidenceSha256=createHash('sha256').update(JSON.stringify(packet)).digest('hex');
+      const evidence={...packet,evidenceSha256};
+      const event=this.recordCompletedWithEvidence({workspaceId,operationId,evidenceSha256,packetJson:JSON.stringify(evidence)},false);
+      finishOpenCodeTask(this.db,workspaceId,operationId,userMessageId,'COMPLETED',event.event_id);
+      created=true;
+      return {eventId:event.event_id,evidence};
+    }).immediate();
+    if(created)this.notifyCompleted({workspaceId,operationId,eventId:result.eventId,...(safeReportOutcome(packet.report)?{report:safeReportOutcome(packet.report)}:{})});
+    return result;
+  }
   changeRequirement(input:Parameters<typeof changeRequirement>[1]) {return changeRequirement(this.db,input);}
   requirementProgress(workspaceId:string,limit=50,offset=0) {return requirementProgress(this.db,workspaceId,limit,offset);}
   linkRequirementRun(workspaceId:string,operationId:string,task:Parameters<typeof linkRequirementRun>[3],source:Parameters<typeof linkRequirementRun>[4]='codex-cli') {return linkRequirementRun(this.db,workspaceId,operationId,task,source);}
@@ -368,7 +397,7 @@ export class CoachReviewEventStore {
     return this.db.transaction(()=>{const event=this.db.prepare("SELECT evidence_sha256 FROM codex_app_review_events WHERE event_id=? AND workspace_id=?").get(input.eventId,input.workspaceId) as {evidence_sha256:string}|undefined;if(!event)throw new Error("CODEX_APP_EVENT_NOT_FOUND");if(event.evidence_sha256!==input.evidenceSha256)throw new Error("CODEX_APP_REVIEW_EVIDENCE_MISMATCH");this.db.prepare("INSERT OR IGNORE INTO codex_app_review_decisions(event_id,decision,evidence_sha256,reason,reviewed_at) VALUES(?,?,?,?,?)").run(input.eventId,input.decision,input.evidenceSha256,input.reason.trim(),new Date().toISOString());const receipt=this.db.prepare("SELECT event_id,decision,evidence_sha256,reviewed_at FROM codex_app_review_decisions WHERE event_id=?").get(input.eventId) as {event_id:string;decision:Decision;evidence_sha256:string;reviewed_at:string};if(receipt.decision!==input.decision||receipt.evidence_sha256!==input.evidenceSha256)throw new Error("CODEX_APP_REVIEW_CONFLICT");return receipt;}).immediate();
   }
   /** Atomically persist a trusted Runner evidence packet and its completion event. */
-  recordCompletedWithEvidence(input: {workspaceId:string;operationId:string;evidenceSha256:string;packetJson:string}): CoachEvent {
+  recordCompletedWithEvidence(input: {workspaceId:string;operationId:string;evidenceSha256:string;packetJson:string},publish=true): CoachEvent {
     if (typeof input.packetJson !== "string" || Buffer.byteLength(input.packetJson,"utf8") > 1024 * 1024)
       throw new TypeError("COACH_EVIDENCE_PACKET_INVALID");
     let data:Record<string,unknown>;
@@ -393,11 +422,13 @@ export class CoachReviewEventStore {
     }).immediate();
     // Only publish AFTER SQLite commits evidence and event atomically.
     // A listener is advisory; it must not overturn verified runner success.
-    for(const listener of this.completionListeners) {
-      try {listener({workspaceId:input.workspaceId,operationId:input.operationId,eventId:completedEvent.event_id,...(safeReportOutcome(data.report)?{report:safeReportOutcome(data.report)}:{})});}
-      catch { /* Poll fallback recovers the missed notification. */ }
-    }
+    if(publish)this.notifyCompleted({workspaceId:input.workspaceId,operationId:input.operationId,eventId:completedEvent.event_id,...(safeReportOutcome(data.report)?{report:safeReportOutcome(data.report)}:{})});
     return completedEvent;
+  }
+  private notifyCompleted(event:{workspaceId:string;operationId:string;eventId:number;report?:ReportOutcome}) {
+    for(const listener of this.completionListeners) {
+      try {listener(event);}catch { /* Poll fallback recovers a missed notification. */ }
+    }
   }
   getEvidence(workspaceId:string,operationId:string): unknown | undefined {
     if (!ID.test(workspaceId) || !ID.test(operationId)) throw new TypeError("COACH_EVENT_INVALID_INPUT");

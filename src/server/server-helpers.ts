@@ -364,7 +364,8 @@ export function exposedToolNames(
   // Include the gated tools in the advertised catalog and schema fingerprint so
   // MCP clients can discover them after the authorized server is upgraded.
   if (process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID && process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY) {
-    tools.push("opencode_session_observe", "opencode_test_session_send");
+    tools.push("opencode_session_observe");
+    if(!config.readOnly)tools.push("opencode_test_session_send");
   }
   return tools;
 }
@@ -438,6 +439,7 @@ export function processMemorySnapshot(): {
 }
 
 export function requiredCapabilityForTool(tool: string): ToolCapability {
+  if(tool==='opencode_test_session_send')return 'runner.execute';
   if (["coach_requirement_register", "coach_requirement_update"].includes(tool)) return "workspace.write";
   if (
     [

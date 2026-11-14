@@ -10,7 +10,8 @@ export function notificationBacklog(database: Database.Database, receipts: Datab
   // is never rewritten to the delivery workspace.
   const cli=`SELECT cast(e.event_id AS TEXT) AS eventId,e.workspace_id AS workspaceId,
     e.operation_id AS operationId,e.created_at AS createdAt,e.evidence_sha256 AS evidenceSha256,
-    'codex-cli' AS source,a.state AS executionState,d.decision AS reviewDecision,
+    CASE WHEN json_extract(p.packet_json,'$.source')='opencode' THEN 'opencode' ELSE 'codex-cli' END AS source,
+    CASE WHEN json_extract(p.packet_json,'$.source')='opencode' THEN 'COMPLETED' ELSE a.state END AS executionState,d.decision AS reviewDecision,
     h.decision AS historicalDecision,p.packet_json AS packetJson,
     coalesce(json_extract(p.packet_json,'$.delivery.workspaceId'),e.workspace_id) AS deliveryWorkspaceId,
     CASE WHEN d.event_id IS NULL AND h.event_id IS NULL AND ${COACH_DELIVERY_SQL}
