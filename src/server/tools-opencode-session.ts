@@ -6,7 +6,8 @@ import {OpenCodeSessionAdapter,tryAcquireOpenCodeSessionLock} from "../opencode-
 import type {ServerContext} from "./server-types.js";
 import {registerAppTool,textBlock} from "./server-helpers.js";
 import {resultOutputSchema} from "./server-types.js";
-import {taskReferenceSchema,verifyTask,prepareTaskResults,taskBootstrap} from '../coach-task-contract.js';
+import {verifyTask,prepareTaskResults,taskBootstrap} from '../coach-task-contract.js';
+import {configuredOpenCodeTarget,openCodeSendInput} from '../opencode-session-contract.js';
 import {checkReport} from '../coach-result-contract.js';
 import {captureCodexFingerprint} from '../codex-agent-runner.js';
 
@@ -17,9 +18,7 @@ const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
  * normal DevSpace servers and cannot address arbitrary OpenCode sessions.
  */
 export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerContext):void{
-  const pinnedSession=process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
-  const pinnedDirectory=process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;
-  const baseUrl=process.env.DEVSPACE_OPENCODE_TEST_BASE_URL??"http://127.0.0.1:49374";
+  const {sessionId:pinnedSession,directory:pinnedDirectory,baseUrl}=configuredOpenCodeTarget();
   if(!pinnedSession||!pinnedDirectory)return;
   const sendingSessions=ctx.opencodeSendingSessions;
   const settlingOperations=ctx.opencodeSettlingOperations;
@@ -57,7 +56,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
   registerAppTool(server,"opencode_test_session_send",{
     title:"Send one turn to the explicitly authorized OpenCode test session",
      description:"Local opt-in single-session tool. Pins one Session ID, canonical directory and loopback service. For requirement work, supply a verified frozen task and stageId: launches link exact registered task ownership and freeze native completion/report/workspace evidence for the existing independent test and review gates. Without task this is communication only and never advances requirement progress. ACCEPTED is not RUNNING or approval. Reconcile uncertain operations, never resend or overlap turns. Does not create/select sessions or autonomously wake ChatGPT.",
-     inputSchema:{workspaceId:id,sessionId:id,operationId:id,text:z.string().min(1).max(20_000),task:taskReferenceSchema.optional(),stageId:id.default('opencode')},
+      inputSchema:openCodeSendInput,
      outputSchema:resultOutputSchema({sessionId:z.string(),userMessageId:z.string(),model:z.unknown(),receipt:z.literal("ACCEPTED").or(z.literal("COMPLETED")),assistantMessageId:z.string().optional(),assistant:z.unknown().optional()}),
     _meta:{},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
    },async({workspaceId,sessionId,operationId,text,task,stageId})=>{

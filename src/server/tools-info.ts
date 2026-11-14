@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { inspectHoudini } from "../houdini.js";
+import {configuredOpenCodeTarget,discoverOpenCodeSession,nativeSessionDiscoverySchema} from "../opencode-session-contract.js";
 import {
   DEFAULT_ARTIFACT_TTL_SECONDS,
   MAX_ARTIFACT_TTL_SECONDS,
@@ -32,6 +33,7 @@ import {
 
 export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
   const { config, runners, runtime, tasks, workspaceApp } = ctx;
+  const pinnedNativeTarget=configuredOpenCodeTarget();
 
   if (workspaceApp) {
     registerAppTool(
@@ -118,6 +120,12 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         schemaFingerprint: z.string(),
         tools: z.array(z.string()),
         requiredCapabilities: z.record(z.string(), z.string()),
+        nativeSession: nativeSessionDiscoverySchema,
+        routeAuthorization: z.object({
+          mode:z.enum(["enforced","legacy","unknown"]),verifierConfigured:z.boolean().nullable(),
+          status:z.enum(["BLOCKED_NO_TRUSTED_VERIFIER","CONFIGURED_NOT_ATTESTED","UNSAFE_LEGACY","UNKNOWN"]),
+          nextSafeAction:z.string(),
+        }),
         readOnly: z.boolean(),
         toolMode: z.enum(["minimal", "full"]),
         toolNaming: z.enum(["legacy", "short"]),
@@ -216,6 +224,10 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
           approvedRemotes: z.array(z.string()),
           approvedDestinationBranches: z.array(z.string()),
           approvedRepositoryRoots: z.array(z.string()),
+          branchAuthorizations:z.array(z.object({
+            branch:z.string(),repositoryRoot:z.string(),state:z.enum(["active","expired","revoked"]),
+            expiresAt:z.string().nullable(),note:z.string().nullable(),
+          })),
           allowForce: z.literal(false),
           requireCleanWorkspace: z.literal(true),
           requireExpectedRemoteSha: z.literal(true),
@@ -260,6 +272,14 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
       const mcpSessions = runtime.mcpSessionStats();
       const memory = processMemorySnapshot();
       const taskExecutionStatus = tasks.getOperatorPythonBootstrapStatus();
+      const nativeSession=await discoverOpenCodeSession(pinnedNativeTarget,config.allowedRoots,runtime.tools);
+      const access=ctx.managedCoachSidecar.routeAccessStatus?.();
+      const routeAuthorization={
+        mode:access?.mode??"unknown" as const,verifierConfigured:access?.verifierConfigured??null,
+        status:!access?"UNKNOWN" as const:access.mode==="legacy"?"UNSAFE_LEGACY" as const:
+          access.verifierConfigured?"CONFIGURED_NOT_ATTESTED" as const:"BLOCKED_NO_TRUSTED_VERIFIER" as const,
+        nextSafeAction:"A verifier's presence is not proof of this chat's identity or successful wakeup. Require independently verified host identity or an explicitly approved scoped operator grant. OAuth client identity, MCP session id, tool arguments, chat URL and client _meta alone must not become owner/operator authority. Do not enable legacy mode. DOM submission is not a new-turn ACK.",
+      };
       const uptimeSeconds = Math.max(
         0,
         (Date.now() - Date.parse(runtime.startedAt)) / 1000,
@@ -274,6 +294,7 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         schemaFingerprint: runtime.schemaFingerprint,
         tools: runtime.tools,
         requiredCapabilities: runtime.requiredCapabilities,
+        nativeSession,routeAuthorization,
         readOnly: config.readOnly,
         toolMode: config.minimalTools
           ? ("minimal" as const)
@@ -345,6 +366,9 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         `Recovery tools: query_operation, list_task_sessions, wait_task, poll_task`,
         `Connector sync notice: If your ChatGPT client does not list all ${runtime.tools.length} tools below (for example it lacks 'query_operation' or 'git_push'), your host connector is caching an outdated schema snapshot. Reconnect or refresh the DevSpace connector in ChatGPT Settings.`,
         `Mode: ${details.toolMode}, readOnly=${String(config.readOnly)}`,
+        `Native Session discovery: ${nativeSession.status}; ${nativeSession.nextSafeAction}`,
+        ...(nativeSession.target?[`Configured native target (not TUI verification): ${nativeSession.target.sessionId} in ${nativeSession.target.directory}`]:[]),
+        `Trusted route authorization: ${routeAuthorization.status}; ${routeAuthorization.nextSafeAction}`,
         `MCP transport: ${mcpSessions.transportMode}; sessions ${mcpSessions.active}/${mcpSessions.maxSessions} active; high-water ${mcpSessions.highWaterMark}; created ${mcpSessions.createdLastMinute}/min; stateless requests ${mcpSessions.statelessRequests}; reused ${mcpSessions.reusedRequests}; unknown ${mcpSessions.unknownSessionRequests}; expired ${mcpSessions.expired}; capacity evictions ${mcpSessions.capacityEvictions}`,
         `Memory: RSS ${memory.rssMiB} MiB; heap ${memory.heapUsedMiB}/${memory.heapTotalMiB} MiB`,
         runtime.workspaceApp

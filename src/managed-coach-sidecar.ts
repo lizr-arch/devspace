@@ -87,6 +87,7 @@ export interface ManagedCoachSidecarControl {
   classifyLegacyMessage?(input:{legacyId?:string;workspaceId?:string;messageId?:string}):{state:"UNROUTABLE";reason:string;legacyId?:string};
   pendingReviewWakes?():{routeId:string;messageId:string;seq:number;eventId:number;operationId:string;workspaceId:string;state:RouteMessageState;submittedAt:string}[];
   configureRouteAccess(options:{mode?:RouteAccessMode;verifier?:RoutePrincipalVerifier}):void;
+  routeAccessStatus?():{mode:RouteAccessMode;verifierConfigured:boolean};
   authorizeRouteAction(action:RouteAccessAction,context:unknown,route?:RoutePrincipalTarget):Promise<RoutePrincipal>;
   authorizeRouteClaim(action:"claim_browser_route"|"claim_browser_route_exact",context:unknown,input:{workspaceId:string;chatId:string}):Promise<RoutePrincipal>;
   authorizeRouteWorkspaceAction(action:"classify_legacy"|"migrate_legacy",context:unknown,workspaceId?:string):Promise<RoutePrincipal>;
@@ -176,6 +177,9 @@ export class ManagedCoachSidecar {
    */
   configureRouteAccess(options: { mode?: RouteAccessMode; verifier?: RoutePrincipalVerifier }): void {
     this.routeAccess.configure(options);
+  }
+  routeAccessStatus(): {mode:RouteAccessMode;verifierConfigured:boolean} {
+    return this.routeAccess.status();
   }
   async authorizeRouteAction(action: RouteAccessAction, context: unknown, route?: RoutePrincipalTarget): Promise<RoutePrincipal> {
     return this.routeAccess.authorize(action, context, route);
