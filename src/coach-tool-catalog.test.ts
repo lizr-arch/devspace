@@ -65,7 +65,7 @@ assert.ok(!ro.includes("codex_task_freeze"));
 assert.ok(!ro.includes("codex_agent_submit_historical_review"));
 assert.ok(ro.includes("codex_agent_historical_reviews"));
 assert.match(TOOL_SCHEMA_REVISION,/coach-webgpt-loop-001\+delivery-receipt-001\+coach-tool-catalog-v037\+coach-sidecar-scope-v1\+coach-oneclick-v0310\+coach-contract-001\+codex-app-shared-001\+coach-multiroute-v1\+codex-app-autowake-001\+native-outbound-001\+cli-delivery-scope-v1\+coach-historical-review-001\+workspace-checkout-existing-dir-v1$/);
-assert.match(TOOL_SCHEMA_REVISION,/^user-requirement-progress-v1\+/);
+assert.match(TOOL_SCHEMA_REVISION,/^native-session-discovery-v1\+user-requirement-progress-v1\+/);
 for(const tool of ['coach_requirement_register','coach_requirement_update','coach_requirement_progress'])assert.equal(names.filter(n=>n===tool).length,1);
 for(const tool of ['coach_requirement_register','coach_requirement_update']){assert.equal(requiredCapabilityForTool(tool),'workspace.write');assert.ok(!ro.includes(tool));}
 assert.equal(requiredCapabilityForTool('coach_requirement_progress'),'workspace.read');assert.ok(ro.includes('coach_requirement_progress'));

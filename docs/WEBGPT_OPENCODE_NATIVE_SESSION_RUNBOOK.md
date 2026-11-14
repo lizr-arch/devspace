@@ -1,5 +1,56 @@
 # Web GPT ↔ DevSpace ↔ OpenCode 原生 Session 操作手册
 
+## 2026-11-15 发现入口修订
+
+本次修订的部署状态以
+`/Users/liz/agy/evidence/DEVSPACE_NATIVE_DISCOVERY_20261115/release-completion.json`
+为准；没有该完成记录时，不得仅凭此文档宣称生产已更新。
+
+下文的旧版本状态和 Session ID 均为历史证据，不作为当前发送参数。
+原生任务集成已于 2026-11-14 部署；历史段落中“尚未部署/WIP”的表述仅描述当时状态。
+部署证据：
+`/Users/liz/agy/evidence/DEVSPACE_OPENCODE_REQUIREMENT_DEPLOY_20261114/release-completion.json`。
+自动唤醒仍未验收，且不能通过现有普通 OAuth 身份直接授权为某个聊天的 owner。
+
+本次候选在 `devspace_info` 新增以下**只读**诊断。字段缺失表示旧发现入口，
+不是原生任务代码必定未部署，更不构成测试发送的理由：
+
+1. `nativeSession`：返回配置的单一 Session 和 canonical directory（仅 allowlist 内）、
+   实际工具注册标志，以及从 sender 同一个 Zod schema 生成的 `sendInputSchema`。
+   `nativeIdentityVerified=false` 和 `tuiVisibility=NOT_VERIFIED` 是刻意保留的边界；
+   配置发现本身不查询原生 API，不发消息、不创建会话、不授权新任务。
+2. 只对发现的**精确目录**打开一次 workspace 或复用该目录现有 workspaceId，
+   然后用 `opencode_session_observe` 核实该 Session 的原生身份、目录、模型及状态。
+   不得把另一个 notification-smoke 目录当成已绑定目录，更不能按最近 Session 选目标。
+   新测试目录需显式授权重新绑定，不能悄悄修改生产 pin。TUI 可见状态仍需真实证据。
+3. `opencode_test_session_send` 的实际 `tools/list` 输入必须与 `sendInputSchema` 的
+   `task`、`stageId` 一致；不一致先停止、刷新宿主工具发现并再次对比。
+   缓存只是待验证原因之一，不应仅凭模型工具描述断言服务器代码缺失或要求重部署。
+   不要向旧参数契约发送普通聊天来冒充冻结 TASK 执行。
+4. `routeAuthorization` 只报告校验模式和 verifier 是否配置，不返回路由/聊天/队列。
+   `BLOCKED_NO_TRUSTED_VERIFIER` 是真实安全阻塞；`CONFIGURED_NOT_ATTESTED` 也不代表
+   本次聊天已通过身份校验。worker 代理无法提供本地诊断时必须返回 `UNKNOWN`，
+   不应把代理本身当作 verifier。`UNSAFE_LEGACY` 从不构成生产可用性证明。
+
+### 可信通知路由的宿主前置条件
+
+当前 `verifyAccessToken` 只返回 token、clientId、scopes、expiresAt、resource，
+不返回经过验证的 ChatGPT 对话身份。最新官方 reference 中 `openai/session`
+仍是用于关联调用的客户端 metadata，并未给出可直接用于此服务的签名验真协议：
+<https://developers.openai.com/apps-sdk/reference>。不能将 URL、MCP sessionId、
+客户端 `_meta`、nonce 或 routeId 直接升级为 owner/operator principal。
+
+因此本次**没有**填入永远成功的 verifier、降级 legacy、扩展 grants、启动 feed、
+重绑已有聊天或发出测试唤醒。要继续需选择并独立安全审查以下真实信任来源之一：
+
+- 宿主提供可验证的每对话 attestation，再结合用户一次明确的精确浏览器绑定；
+- 用户明确授予范围受限的本地 operator 权限，并实现校验、撤销及审计。它只能证明
+  operator 授权，不能冒充 ChatGPT conversation owner，更不能替代真实新回合 ACK。
+
+普通 DevSpace OAuth 连接、feed running 或 `dom_submitted` 均不满足上述条件。
+无论选择哪条路径，主动唤醒验收必须另取本次事件的真实 Web GPT 新回合 ACK 和反向回信；
+不得由本地 CLI 调用 ACK 工具来模拟。
+
 **状态（2026-11-12）：** 当前 ChatGPT 已通过 DevSpace 的 `opencode_test_session_send` 对固定、可见的 `openai/gpt-6-luna` 原生 Session 完成 3 次请求—回答（含 Luna 主动反问与 Web GPT 继续回答）；逐项 Operation Registry 回执为 `succeeded`。**这不等于本地 Agent 无人触发地主动唤醒 ChatGPT。**
 
 ## 新会话首先做什么（冷启动合同）

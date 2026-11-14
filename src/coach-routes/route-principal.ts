@@ -89,6 +89,11 @@ export class RouteAccessController {
 
   getMode(): RouteAccessMode { return this.mode; }
 
+  /** Configuration diagnostics only; does not authorize a caller or list routes. */
+  status(): {mode:RouteAccessMode;verifierConfigured:boolean} {
+    return {mode:this.mode,verifierConfigured:typeof this.verifier==="function"};
+  }
+
   private validate(principal: unknown): RoutePrincipal {
     if (!principal || typeof principal !== "object") throw new RoutePrincipalError("ROUTE_PRINCIPAL_INVALID", "verifier returned no principal");
     const item = principal as Record<string, unknown>;
