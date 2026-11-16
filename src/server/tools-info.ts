@@ -121,6 +121,11 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         tools: z.array(z.string()),
         requiredCapabilities: z.record(z.string(), z.string()),
         nativeSession: nativeSessionDiscoverySchema,
+        openCodeTasks:z.object({
+          enabled:z.boolean(),createTool:z.string(),sendTool:z.string(),observeTool:z.string(),statusTool:z.string(),
+          deliveryAuthority:z.literal("paired_chrome_extension_review_notification_only"),
+          requires:z.array(z.string()),tuiVisibility:z.literal("NOT_VERIFIED"),
+        }),
         routeAuthorization: z.object({
           mode:z.enum(["enforced","legacy","unknown"]),verifierConfigured:z.boolean().nullable(),
           status:z.enum(["BLOCKED_NO_TRUSTED_VERIFIER","CONFIGURED_NOT_ATTESTED","UNSAFE_LEGACY","UNKNOWN"]),
@@ -295,6 +300,13 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         tools: runtime.tools,
         requiredCapabilities: runtime.requiredCapabilities,
         nativeSession,routeAuthorization,
+        openCodeTasks:{
+          enabled:runtime.tools.includes("opencode_task_send"),
+          createTool:"opencode_task_session_create",sendTool:"opencode_task_send",observeTool:"opencode_task_session_observe",statusTool:"opencode_task_session_status",
+          deliveryAuthority:"paired_chrome_extension_review_notification_only" as const,
+          requires:["exact_project_workspace","frozen_task","explicit_model_and_agent","existing_browser_notification_grant"],
+          tuiVisibility:"NOT_VERIFIED" as const,
+        },
         readOnly: config.readOnly,
         toolMode: config.minimalTools
           ? ("minimal" as const)

@@ -114,7 +114,7 @@ import { startNativeEventSnapshotRefresher } from "./coach-native-snapshot.js";
 import { publishNativeReceipt } from "./coach-native-events.js";
 import { registerCodexReviewTools } from "./server/tools-codex-review.js";
 import { registerAgentAuditTools } from "./server/tools-agent-audit.js";
-import { registerOpenCodeSessionTestTool, startOpenCodeSessionRecovery } from "./server/tools-opencode-session.js";
+import { registerOpenCodeSessionTestTool, registerManagedOpenCodeTools, startOpenCodeSessionRecovery } from "./server/tools-opencode-session.js";
 import {
   LiveRequestMonitor,
   ProcessResourceMonitor,
@@ -202,6 +202,7 @@ export function createMcpServer(ctx: ServerContext): McpServer {
   registerCoachRealtimeTools(server, ctx);
   registerAgentAuditTools(server, ctx);
   registerOpenCodeSessionTestTool(server, ctx);
+  registerManagedOpenCodeTools(server, ctx);
 
   return server;
 }

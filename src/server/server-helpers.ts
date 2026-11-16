@@ -367,6 +367,10 @@ export function exposedToolNames(
     tools.push("opencode_session_observe");
     if(!config.readOnly)tools.push("opencode_test_session_send");
   }
+  if(process.env.DEVSPACE_OPENCODE_TASK_SESSIONS==="true"){
+    tools.push("opencode_task_session_observe","opencode_task_session_status","opencode_task_delivery");
+    if(!config.readOnly)tools.push("opencode_task_session_create","opencode_task_send");
+  }
   return tools;
 }
 
@@ -439,7 +443,7 @@ export function processMemorySnapshot(): {
 }
 
 export function requiredCapabilityForTool(tool: string): ToolCapability {
-  if(tool==='opencode_test_session_send')return 'runner.execute';
+  if(['opencode_test_session_send','opencode_task_session_create','opencode_task_send'].includes(tool))return 'runner.execute';
   if (["coach_requirement_register", "coach_requirement_update"].includes(tool)) return "workspace.write";
   if (
     [

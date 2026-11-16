@@ -69,6 +69,21 @@ export class OpenCodeSessionAdapter {
     return new OpenCodeSessionAdapter(options,await realpath(options.directory));
   }
 
+  /** Root session, not a headless subagent. Never changes global permissions. */
+  static async createTaskSession(options:{
+    baseUrl:string;directory:string;title:string;agent:string;
+    model:{providerID:string;id:string;variant?:string};
+    request?:OpenCodeSessionAdapterOptions["request"];
+  }):Promise<OpenCodeSessionIdentity>{
+    if(!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(options.baseUrl))throw Error("OPENCODE_BASE_URL_MUST_BE_LOOPBACK");
+    const directory=await realpath(options.directory);
+    const response=await (options.request??officialApiRequest(options.baseUrl))("POST","/api/session",directory,{
+      title:options.title,agent:options.agent,model:options.model,location:{directory},
+    });
+    if(response.status!==200)throw Error("OPENCODE_SESSION_CREATION_UNCERTAIN");
+    return unwrapData<OpenCodeSessionIdentity>(response.body);
+  }
+
   async readSession():Promise<OpenCodeSessionIdentity>{
     const response=await this.requestImpl("GET",`/api/session/${encodeURIComponent(this.options.sessionId)}`,this.directory);
     if(response.status!==200)throw new Error(`OPENCODE_SESSION_READ_HTTP_${response.status}`);

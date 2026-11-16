@@ -1,5 +1,17 @@
 # Web GPT ↔ DevSpace ↔ OpenCode 原生 Session 操作手册
 
+## 未部署候选：复用 CLI 任务审核通知
+
+自动创建任务 Session 的新增候选执行顺序见
+`WEBGPT_OPENCODE_MANAGED_TASK_HANDOFF.md`。它使用明确命名空间的扩展通知授权，
+不要求把通知 grant 升级为 owner claim；旧 pinned 路径的身份约束不变。
+
+`OPENCODE_CLI_REVIEW_DELIVERY.md` 描述新增 `delivery` 和
+`parentOperationId` 的隔离候选及测试边界。它复用共享任务完成通知，不经过 DSH
+exact-route，也不把 `ses_…` 当作 `session-…`。未部署时不得向生产发送新参数。
+冻结 claim 和扩展工作区通知授权仍是不同记录；缺少任意必要授权时停止，不伪造
+principal、浏览器 ACK 或重新使用已到期的只读 grant。
+
 ## 2026-11-15 发现入口修订
 
 本次修订的部署状态以

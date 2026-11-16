@@ -79,6 +79,21 @@ try{
   assert.equal(calls.filter(call=>call.method==="POST").length,1,"busy native Session must reject a concurrent prompt");
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://example.com",directory:root,sessionId}),/OPENCODE_BASE_URL_MUST_BE_LOOPBACK/);
   await assert.rejects(OpenCodeSessionAdapter.authorize({baseUrl:"http://127.0.0.1:49374",directory:root,sessionId:"not-a-session"}),/OPENCODE_SESSION_ID_INVALID/);
+  const selection={title:"Frozen task root",agent:"build",model:{providerID:"openai",id:"fixture",variant:"medium"}};
+  let createRequests=0,createStatus=200;
+  const createRequest=async(method:string,path:string,directory:string,data?:unknown)=>{
+    createRequests++;
+    assert.equal(method,"POST");assert.equal(path,"/api/session");assert.equal(directory,canonicalRoot);
+    assert.deepEqual(data,{...selection,location:{directory:canonicalRoot}},
+      "root create must not inject parentID, permission overrides, or a developer prompt");
+    return {status:createStatus,body:{data:{id:sessionId,location:{directory:canonicalRoot},agent:selection.agent,model:selection.model}}};
+  };
+  assert.equal((await OpenCodeSessionAdapter.createTaskSession({baseUrl:"http://127.0.0.1:49374",directory:root,...selection,request:createRequest})).id,sessionId);
+  await assert.rejects(OpenCodeSessionAdapter.createTaskSession({baseUrl:"https://example.com",directory:root,...selection,request:createRequest}),/LOOPBACK/);
+  assert.equal(createRequests,1,"invalid create destination never receives a request");
+  createStatus=503;
+  await assert.rejects(OpenCodeSessionAdapter.createTaskSession({baseUrl:"http://127.0.0.1:49374",directory:root,...selection,request:createRequest}),/CREATION_UNCERTAIN/);
+  assert.equal(createRequests,2,"an uncertain API response is not automatically retried");
   const catalogConfig={readOnly:false,minimalTools:false,widgets:"none",gitRemoteWrite:{enabled:false},godotImport:{enabled:false},toolNaming:"short"} as unknown as Parameters<typeof exposedToolNames>[0];
   const savedSession=process.env.DEVSPACE_OPENCODE_TEST_SESSION_ID;
   const savedDirectory=process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY;

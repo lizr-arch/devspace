@@ -2,10 +2,12 @@
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { COACH_DELIVERY_SQL, completionDeliveryType } from "./coach-review-events.js";
+import {DELIVERY_ROUTE_SQL,installDeliveryRouteValidator} from "./coach-delivery-route.js";
 
 export function notificationBacklog(database: Database.Database, receipts: Database.Database,
   workspaceId: string, limit: number, offset: number) {
-  const routeValid="(json_type(p.packet_json,'$.delivery') IS NULL OR EXISTS (SELECT 1 FROM coach_browser_route_claims b WHERE b.workspace_id=json_extract(p.packet_json,'$.delivery.workspaceId') AND b.nonce=json_extract(p.packet_json,'$.delivery.nonce')))";
+  installDeliveryRouteValidator(database,receipts);
+  const routeValid=DELIVERY_ROUTE_SQL;
   // Same delivery scope and immutable route grant as /events. Execution identity
   // is never rewritten to the delivery workspace.
   const cli=`SELECT cast(e.event_id AS TEXT) AS eventId,e.workspace_id AS workspaceId,

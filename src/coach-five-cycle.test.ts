@@ -14,6 +14,7 @@ import { computeManifestSha256 } from "./task-manifest.js";
 import { registerCodexAgentTools } from "./server/tools-codex-agent.js";
 import { registerCodexReviewTools } from "./server/tools-codex-review.js";
 import type { ServerContext } from "./server/server-types.js";
+import {fixtureTask,fixtureReportSource} from "./coach-contract-fixture.js";
 
 const tmp=mkdtempSync(join(tmpdir(),"coach-five-cycles-"));
 const workspace=join(tmp,"workspace"),state=join(tmp,"state"),fake=join(tmp,"fake-codex.cjs");
@@ -24,11 +25,14 @@ writeFileSync(join(workspace,".devspace","tasks.yaml"),[
  "    command: "+JSON.stringify([process.execPath,"-e","process.stdout.write('UNIT_TESTS_PASS')"]),
 ].join("\n")+"\n");
 const manifestHash=computeManifestSha256(workspace)!;
+const task=fixtureTask(workspace,"authorized");
 writeFileSync(fake,[
+ fixtureReportSource,
  'let prompt="";',
  'process.stdin.on("data",c=>prompt+=c);',
  'process.stdin.on("end",()=>{',
- ' require("node:fs").writeFileSync("main.ts","export const phase = "+JSON.stringify(prompt.trim())+";\\n");',
+  ' require("node:fs").writeFileSync("main.ts","export const phase = "+JSON.stringify(prompt.trim())+";\\n");',
+ ' fixtureReport(prompt);',
  ' const u="11111111-1111-4111-8111-111111111111";',
  ' process.stdout.write(JSON.stringify({type:"thread.started",thread_id:u})+"\\n");',
  ' process.stdout.write(JSON.stringify({type:"turn.completed",usage:{input_tokens:7,output_tokens:2}})+"\\n");',
@@ -71,11 +75,11 @@ const results:{operationId:string;decision:string;threadId?:string;eventId?:numb
 try {
  for(let i=0;i<5;i++){
   const n=i+1,operationId="stage-"+n,prompt="review-cycle-"+n;
-  const base={workspaceId:"authorized",operationId,prompt,
+   const base={workspaceId:"authorized",operationId,prompt,task,
    reasoningEffort:"none",sandbox:"workspace-write"} as const;
   if(n===2 || n===4){
    // Stage 2 must inherit the durable, queued change from its REWORK parent.
-   const rework={workspaceId:"authorized",operationId,prompt,sandbox:"workspace-write",
+    const rework={workspaceId:"authorized",operationId,prompt,task,sandbox:"workspace-write",
      parentOperationId:n===2?"stage-1":"stage-3",...(n===4?{reasoningEffort:"none"}:{})};
    await call("codex_agent_start_rework",rework);
   }else{

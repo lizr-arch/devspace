@@ -4,11 +4,14 @@ import {realpath} from "node:fs/promises";
 import {isAbsolute} from "node:path";
 import {isPathInsideRoot} from "./roots.js";
 import {taskReferenceSchema} from "./coach-task-contract.js";
+import {deliverySchema} from "./coach-delivery-route.js";
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 export const openCodeSendInput={
   workspaceId:id,sessionId:id,operationId:id,text:z.string().min(1).max(20_000),
   task:taskReferenceSchema.optional(),stageId:id.default("opencode"),
+  delivery:deliverySchema.optional(),
+  parentOperationId:id.optional(),
 };
 export const nativeSessionDiscoverySchema=z.object({
   schema:z.literal("DEVSPACE_OPENCODE_DISCOVERY_V1"),

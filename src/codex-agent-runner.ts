@@ -31,6 +31,7 @@ const CODEX = "/Users/liz/.local/bin/codex";
 const DEFAULT_MAX_OUTPUT = 4 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 const MAX_SNAPSHOT_FILES = 2000;
+const SNAPSHOT_SKIP = new Set([".git", "node_modules", "dist", ".next", ".venv", "venv"]);
 const MAX_EVIDENCE_BYTES = 1024 * 1024;
 const MAX_INLINE_DIFF_BYTES = 32 * 1024;
 type SnapshotFile = { sha256: string; bytes: number; state: "file" | "deleted" };
@@ -237,6 +238,30 @@ function fileHash(path: string): string {
   if (st.size > MAX_SNAPSHOT_BYTES) throw new Error("CODEX_SNAPSHOT_TOO_LARGE");
   return hash(readFileSync(path));
 }
+/** Metadata-only capacity check before a native task can have side effects.
+ * Never narrow a broad non-Git workspace silently to make evidence fit.
+ * Exact Git roots use their existing Git-based fingerprint path instead.
+ */
+export function assertCodexFingerprintCapacity(root:string):void {
+  const workspace=directory(root);
+  let gitRoot:string|undefined;
+  try{gitRoot=execFileSync("/usr/bin/git",["rev-parse","--show-toplevel"],{
+    cwd:workspace,timeout:5000,maxBuffer:1024*1024,encoding:"utf8",stdio:["ignore","pipe","ignore"],
+  }).trim();}catch{/* Non-Git roots retain the bounded full-tree contract. */}
+  if(gitRoot===workspace)return;
+  let count=0,bytes=0;
+  const walk=(dir:string)=>{
+    for(const name of readdirSync(dir).sort()){
+      if(SNAPSHOT_SKIP.has(name))continue;
+      const abs=join(dir,name),st=lstatSync(abs);
+      if(st.isDirectory()){walk(abs);continue;}
+      count++;bytes+=st.isFile()?st.size:0;
+      if(count>MAX_SNAPSHOT_FILES||bytes>MAX_SNAPSHOT_BYTES)throw new Error("CODEX_SNAPSHOT_LIMIT");
+    }
+  };
+  walk(workspace);
+}
+
 /** Capture actual Git HEAD/index/modified and untracked contents, or a bounded file tree. */
 export async function captureCodexFingerprint(root: string): Promise<{sha: string; gitSummary: string | null; changedFiles: Record<string, SnapshotFile>}> {
   const workspace = directory(root);
@@ -287,7 +312,7 @@ export async function captureCodexFingerprint(root: string): Promise<{sha: strin
   }
   // Include .devspace in the fingerprint to detect manifest/config edits,
   // even though its administrative contents are never returned as source diff.
-  const skip = new Set([".git", "node_modules", "dist", ".next", ".venv", "venv"]);
+  const skip = SNAPSHOT_SKIP;
   let count = 0, bytes = 0;
   const changedFiles: Record<string, SnapshotFile> = Object.create(null) as Record<string, SnapshotFile>;
   const walk = (dir: string, prefix = "") => {
