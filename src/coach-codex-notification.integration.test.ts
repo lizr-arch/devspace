@@ -14,6 +14,7 @@ import { beginNativeJournal, nativeReviewEvidenceSha, nativeReviewEventId, publi
 import type { NativeOutboundReceipt } from "./coach-native-outbound-types.js";
 import { ManagedCoachSidecar } from "./managed-coach-sidecar.js";
 import { JobResourceLocks } from "./job-resource-locks.js";
+import {fixtureTask} from "./coach-contract-fixture.js";
 
 const root=mkdtempSync(join(tmpdir(),"coach-local-notify-r4-"));
 const workspaceRoot=join(root,"workspace");mkdirSync(join(workspaceRoot,".devspace"),{recursive:true});
@@ -171,10 +172,47 @@ try {
   // Duplicate feed delivery is idempotent at the real persistent extension ledger.
   await h.send({type:"COACH_AUTO_PUMP"});await h.drain();assert.equal(h.sent.length,1);
 
+  // OpenCode uses the SAME real HTTP feed and actual extension worker, not a
+  // DSH route or a Codex thread. Native/model completion is a fixture here.
+  const nativeTask=fixtureTask(workspaceRoot,workspaceId);
+  const nativeSession="ses_notificationfixture",nativeOperation="opencode-notification-001";
+  const nativeRoute={workspaceId,nonce:h.local.coachAutoRoutes[workspaceId].nonce,source:"paired_chrome_extension" as const};
+  // Notification-only authority must work without manufacturing a legacy owner claim.
+  appStore.assertDeliveryRoute(nativeRoute);
+  appStore.beginOpenCodeTask({workspaceId,operationId:nativeOperation,sessionId:nativeSession,directory:workspaceRoot,
+    task:nativeTask,stageId:"opencode",requestHash:"a".repeat(64),delivery:nativeRoute,sendTool:"opencode_task_send"});
+  appStore.acceptOpenCodeTask(workspaceId,nativeOperation,"native-user-001");
+  const nativeResult=appStore.recordOpenCodeCompletion(workspaceId,nativeOperation,"native-user-001",{
+    source:"opencode",workspaceId,operationId:nativeOperation,sessionId:nativeSession,userMessageId:"native-user-001",
+    assistantMessageId:"native-assistant-001",sourceRoot:workspaceRoot,requestHash:"a".repeat(64),task:nativeTask,
+    stageId:"opencode",delivery:nativeRoute,sendTool:"opencode_task_send",finalFingerprint:"b".repeat(64),
+    assistant:{text:"PRIVATE_NATIVE_COMPLETION"},
+    report:{schema:"DEVSPACE_CODEX_REPORT_CHECK_V1",valid:true,status:"READY_FOR_REVIEW",code:"REPORT_VALID_UNVERIFIED_CLAIMS",reportSha256:"c".repeat(64),testsIndependentlyVerified:false},
+  });
+  const nativeFeed=await fetch(base+"/events",{headers:auth}).then(r=>r.json()) as any;
+  const nativeEvent=nativeFeed.events.find((e:any)=>e.event_id===nativeResult.eventId);
+  assert.equal(nativeEvent.source,"opencode");assert.equal(nativeEvent.native_session_id,nativeSession);
+  assert.equal(nativeEvent.delivery_nonce,nativeRoute.nonce);
+  assert.equal(nativeEvent.native_send_tool,"opencode_task_send");
+  assert(!JSON.stringify(nativeEvent).includes("PRIVATE_NATIVE_COMPLETION"));
+  await h.send({type:"COACH_AUTO_PUMP"});await h.drain();
+  assert.equal(h.sent.length,2,JSON.stringify((await h.send({type:"COACH_AUTO_STATUS"})).state));
+  assert.equal(h.sent[1].tabId,41);
+  assert.match(h.sent[1].instruction,/OpenCode CLI/);
+  assert.ok(h.sent[1].instruction.includes(nativeSession));
+  assert.ok(h.sent[1].instruction.includes("parentOperationId="+nativeOperation));
+  assert.match(h.sent[1].instruction,/禁止使用 codex_agent_start_rework/);
+  assert.match(h.sent[1].instruction,/REWORK 必须通过 opencode_task_send/);
+  assert.equal(appStore.webGptTurnAck(workspaceId,nativeResult.eventId),undefined,"DOM submission is not a Web GPT new-turn ACK");
+  const nativeReceipts=new Database(join(root,"app-events","coach-delivery-receipts.sqlite"),{readonly:true});
+  assert.equal((nativeReceipts.prepare("SELECT result FROM delivery_receipts WHERE event_id=?").get(nativeResult.eventId) as any)?.result,"dom_submitted");
+  nativeReceipts.close();
+  await h.send({type:"COACH_AUTO_PUMP"});await h.drain();assert.equal(h.sent.length,2);
+
   // Sidecar and extension worker restart: the grant is in the existing receipt
   // DB, the route/ledger survive in Chrome storage, and the event is not replayed.
   const durableRoute=h.local,durableSession=h.session;
-  await manager.stop(workspaceId);
+  await manager.stop(workspaceId,{preservePairing:true}); // Simulate normal process shutdown, not explicit unpair.
   started=await manager.start({workspaceId,workspaceRoot,port,pairedExtensionId:extId,authorizedWorkspaceIds:[workspaceId,otherWorkspace]});
   // Force a fresh TCP socket; Undici can retain the pre-stop keep-alive socket.
   const restartedScope=await new Promise<any>((resolve,reject)=>import("node:http").then(({request})=>{

@@ -240,8 +240,8 @@ export function registerCodexAgentTools(server:McpServer,ctx:ServerContext):void
   });
 
   registerAppTool(server,"codex_agent_evidence",{
-    title:"Read trusted Codex evidence",
-    description:"Explicitly read an immutable native SQLite review packet scoped to the execution workspace, including hashes and bounded exact agent completion messages. Raw CLI streams are not returned. Does not assert claimed tests passed.",
+    title:"Read trusted CLI evidence",
+    description:"Shared Codex CLI / OpenCode evidence reader. Explicitly read an immutable native SQLite review packet scoped to the execution workspace, including source, hashes and bounded exact agent completion messages. Raw CLI streams are not returned. Does not assert claimed tests passed.",
     inputSchema:{workspaceId:id,operationId:operation},
     outputSchema:resultOutputSchema({evidence:z.unknown().optional(),error:optionalError}),
     _meta:{},

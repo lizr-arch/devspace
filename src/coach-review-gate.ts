@@ -64,9 +64,18 @@ export class CoachReviewGate {
         throw new Error("COACH_REVIEW_SOURCE_ROOT_MISMATCH");
       if(packet.delivery){
         this.options.events.assertDeliveryRoute(packet.delivery);
-        const run=this.options.events.getAgentRun(input.workspaceId,input.operationId);
-        if(run?.state!=="COMPLETED"||run.eventId!==input.eventId||run.threadId!==packet.threadId)
-          throw new Error("COACH_REVIEW_MANAGED_RUN_REQUIRED");
+        if(packet.source==="opencode"){
+          const run=this.options.events.getOpenCodeTask(input.workspaceId,input.operationId);
+          if(run?.state!=="COMPLETED"||run.event_id!==input.eventId||run.user_message_id!==packet.userMessageId||
+            run.binding.sessionId!==packet.sessionId||run.binding.directory!==packet.sourceRoot||
+            run.binding.requestHash!==packet.requestHash||JSON.stringify(run.binding.task)!==JSON.stringify(packet.task)||
+            JSON.stringify(run.binding.delivery)!==JSON.stringify(packet.delivery))
+            throw new Error("COACH_REVIEW_NATIVE_RUN_REQUIRED");
+        }else{
+          const run=this.options.events.getAgentRun(input.workspaceId,input.operationId);
+          if(run?.state!=="COMPLETED"||run.eventId!==input.eventId||run.threadId!==packet.threadId)
+            throw new Error("COACH_REVIEW_MANAGED_RUN_REQUIRED");
+        }
         if(input.decision!=="BLOCKED" && !this.options.events.webGptTurnAck(input.workspaceId,input.eventId))
           throw new Error("COACH_REVIEW_WEBGPT_TURN_ACK_REQUIRED");
       }
@@ -80,6 +89,9 @@ export class CoachReviewGate {
             proof.tested_fingerprint !== packet.finalFingerprint)
           throw new Error("COACH_REVIEW_TEST_REQUIRED");
       }
+      // Fingerprinting awaits I/O; a revoked/replaced route cannot authorize a
+      // verdict merely because it was valid before that await.
+      if(packet.delivery)this.options.events.assertDeliveryRoute(packet.delivery);
       return this.options.events.submitReview({ workspaceId: input.workspaceId, eventId: input.eventId, decision: input.decision, evidenceSha256: input.evidenceSha256 });
     } finally { this.locks.release(lease); }
   }

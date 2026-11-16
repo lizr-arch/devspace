@@ -1,0 +1,158 @@
+/** Offline MCP/native API fixture; never a real Web GPT ACK. */
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import Database from 'better-sqlite3';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {CoachReviewEventStore} from './coach-review-events.js';
+import {OperationRegistry} from './operation-registry.js';
+import {CoachReviewGate} from './coach-review-gate.js';
+import {fixtureTask,fixtureDocument} from './coach-contract-fixture.js';
+import {freezeTask,sha256} from './coach-task-contract.js';
+import {OpenCodeSessionAdapter} from './opencode-session-adapter.js';
+import {registerManagedOpenCodeTools,startOpenCodeSessionRecovery} from './server/tools-opencode-session.js';
+import type {ServerContext} from './server/server-types.js';
+
+const root=realpathSync(mkdtempSync(join(tmpdir(),'managed-opencode-'))),workspace=join(root,'project');mkdirSync(workspace);
+const ws='ws_managed',sessionId='ses_managedfixture',model={providerID:'openai',id:'fixture',variant:'medium'};
+const events=new CoachReviewEventStore(join(root,'events')),operations=new OperationRegistry(join(root,'operations'));
+const task=fixtureTask(workspace,ws),delivery={workspaceId:'ws_destination',nonce:'1'.repeat(32),source:'paired_chrome_extension' as const};
+const receipts=new Database(join(dirname(events.path),'coach-delivery-receipts.sqlite'));
+receipts.exec("CREATE TABLE browser_notification_grants(workspace_id TEXT PRIMARY KEY,chat_url TEXT,tab_id INTEGER,nonce TEXT,consent_revision INTEGER,expires_at INTEGER,revoked_at TEXT,source TEXT,permission TEXT)");
+receipts.prepare('INSERT INTO browser_notification_grants VALUES(?,?,?,?,?,?,NULL,?,?)').run(delivery.workspaceId,'https://chatgpt.com/c/managed-fixture',1,delivery.nonce,1,Date.now()+60000,delivery.source,'review_notification_only');
+events.recordBrowserRouteClaim(delivery.workspaceId,'2'.repeat(32),'https://chatgpt.com/c/legacy-fixture');
+const saved={...process.env},originalAuthorize=OpenCodeSessionAdapter.authorize,originalCreate=OpenCodeSessionAdapter.createTaskSession;
+process.env.DEVSPACE_OPENCODE_TASK_SESSIONS='true';
+process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY=join(root,'missing-legacy-directory');
+let creates=0,posts=0,reads=0,completed=false,lostReply=false,selection=model;
+let releaseCreate:()=>void=()=>{};
+const createBarrier=new Promise<void>(resolve=>{releaseCreate=resolve;});
+let holdFirstCreate=true,changeAfterIdle=false;
+const adapter=await originalAuthorize({baseUrl:'http://127.0.0.1:49374',directory:workspace,sessionId,request:async(method,path)=>{
+ if(path.endsWith('/prompt')){posts++;return {status:200,body:{id:'u'+posts}};}
+ if(path==='/api/session/active'){if(changeAfterIdle)selection={...model,id:'changed-after-idle'};return {status:200,body:{}};}
+ if(path===`/api/session/${sessionId}`){reads++;return {status:200,body:{id:sessionId,location:{directory:workspace},agent:'build',model:selection}};}
+ if(path.includes('/message'))return {status:200,body:posts?[{id:'u'+posts,type:'user',time:{created:1}},...(completed?[{id:'a'+posts,type:'assistant',model,time:{created:2,completed:3},finish:'stop',content:[{type:'text',text:'fixture'}]}]:[])]:[]};
+ throw Error('unexpected '+method+' '+path);
+}});
+OpenCodeSessionAdapter.authorize=async()=>adapter;
+OpenCodeSessionAdapter.createTaskSession=async()=>{creates++;if(holdFirstCreate)await createBarrier;if(lostReply)throw Error('lost reply');return {id:sessionId,location:{directory:workspace},agent:'build',model};};
+const ctx={config:{readOnly:false,allowedRoots:[workspace]},operations,coachReviewEvents:events,
+ workspaces:{getWorkspace(id:string){if(![ws,delivery.workspaceId].includes(id))throw Error('wrong workspace');return {id,root:workspace};}},
+ opencodeSendingSessions:new Set<string>(),opencodeSettlingOperations:new Set<string>(),opencodeRecoveryAbort:new AbortController()} as unknown as ServerContext;
+const server=new McpServer({name:'managed-fixture',version:'1'}),client=new Client({name:'managed-client',version:'1'});
+registerManagedOpenCodeTools(server,ctx);
+const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);await client.connect(a);
+const create=(operationId:string,extra={})=>client.callTool({name:'opencode_task_session_create',arguments:{workspaceId:ws,operationId,task,delivery,title:'fixture',agent:'build',model,...extra}});
+const send=(operationId:string,extra={})=>client.callTool({name:'opencode_task_send',arguments:{workspaceId:ws,sessionId,operationId,task,delivery,text:'fixture task',...extra}});
+const status=(operationId:string)=>client.callTool({name:'opencode_task_session_status',arguments:{workspaceId:ws,operationId}});
+async function until(check:()=>boolean){const end=Date.now()+6000;while(!check()){if(Date.now()>end)throw Error('timeout');await new Promise(r=>setTimeout(r,25));}}
+try{
+ assert.equal((await create('wrong-task',{task:{...task,sha256:'0'.repeat(64)}})).isError,true);assert.equal(creates,0);
+ assert.equal((await create('wrong-grant',{delivery:{...delivery,nonce:'2'.repeat(32)}})).isError,true);assert.equal(creates,0);
+ assert.throws(()=>events.assertDeliveryRoute({...delivery,source:undefined}),/ROUTE_NOT_CLAIMED/);
+ const destination=await client.callTool({name:'opencode_task_delivery',arguments:{workspaceId:delivery.workspaceId}});
+ assert.equal((destination.structuredContent as any).destination.ownerIdentityVerified,false);
+ const accept=events.acceptManagedOpenCodeSession.bind(events);let gap=true;
+ events.acceptManagedOpenCodeSession=(...args:Parameters<typeof accept>)=>{if(gap){gap=false;throw Error('acceptance journal gap');}return accept(...args);};
+ const firstCreate=create('create-one');await until(()=>creates===1);
+ const concurrent=await Promise.all([create('create-one'),create('competing-create')]);
+ assert(concurrent.every(result=>result.isError));assert.equal(creates,1,'concurrent creates never issue a second native POST');
+ assert.equal(operations.getOperation('competing-create'),null,'known duplicate task is refused before a new operation starts');
+ const pendingStatus=await status('create-one');
+ assert.equal((pendingStatus.structuredContent as any).binding.state,'CREATING');
+ assert.equal((pendingStatus.structuredContent as any).binding.recovery,'UNCERTAIN_DO_NOT_CREATE_OR_ADOPT');
+ holdFirstCreate=false;releaseCreate();
+ assert.equal((await firstCreate).isError,true);assert.equal(creates,1);
+ const readsBeforeStatus=reads,acceptedStatus=await status('create-one');
+ assert.equal(reads,readsBeforeStatus,'durable status does not call the native API');
+ assert.equal((acceptedStatus.structuredContent as any).binding.acceptedSessionId,sessionId);
+ assert.equal((acceptedStatus.structuredContent as any).binding.recovery,'REPLAY_EXACT_CREATE_TO_RECONCILE');
+ selection={...model,id:'wrong-created-model'};
+ assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'accepted creation cannot reconcile the wrong model');
+ selection=model;
+ receipts.prepare("UPDATE browser_notification_grants SET revoked_at='fixture'").run();
+ assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'reconciliation does not bypass a revoked grant');
+ assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false);
+ receipts.prepare("UPDATE browser_notification_grants SET revoked_at=NULL").run();
+ const recordSuccess=operations.recordSuccess.bind(operations);let successGap=true;
+ operations.recordSuccess=(...args:Parameters<typeof recordSuccess>)=>{
+  if(successGap){successGap=false;throw Error('registry completion gap');}return recordSuccess(...args);
+ };
+ assert.equal((await create('create-one')).isError,true);assert.equal(creates,1);
+ const readyGap=(await status('create-one')).structuredContent as any;
+ assert.equal(readyGap.binding.state,'READY','a post-acceptance failure cannot downgrade durable READY');
+ assert.equal(readyGap.binding.recovery,'REPLAY_EXACT_CREATE_TO_RECONCILE');
+ assert.equal((await create('create-one')).isError??false,false);assert.equal(creates,1);
+ assert.equal((await create('create-one')).isError??false,false);assert.equal(creates,1);
+ assert.equal((await create('create-one',{title:'changed'})).isError,true);
+ assert.equal((await create('duplicate-task')).isError,true);assert.equal(creates,1,'another operation cannot create a second root Session for the same frozen task');
+ assert.equal(operations.getOperation('duplicate-task'),null);
+ assert.equal((await send('wrong-session',{sessionId:'ses_other'})).isError,true);
+ assert.equal((await send('wrong-delivery',{delivery:{...delivery,nonce:'2'.repeat(32)}})).isError,true);
+ selection={...model,id:'changed'};assert.equal((await send('changed-model')).isError,true);selection=model;
+ changeAfterIdle=true;assert.equal((await send('late-model-change')).isError,true);
+ changeAfterIdle=false;selection=model;
+ assert.equal(operations.getOperation('late-model-change'),null);
+ assert.equal(posts,0);
+ const parallelSends=await Promise.all([send('send-one'),send('send-one')]);
+ assert(parallelSends.some(result=>!result.isError));assert.equal(posts,1,'concurrent sends/replays only POST once');
+ assert.equal((await send('send-one')).isError??false,false);assert.equal(posts,1);
+ assert.equal((await send('overlap')).isError,true);
+ ctx.opencodeRecoveryAbort.abort();await until(()=>ctx.opencodeSettlingOperations.size===0);
+ ctx.opencodeRecoveryAbort=new AbortController();completed=true;
+ const stop=startOpenCodeSessionRecovery(ctx);await until(()=>operations.getOperation('send-one')?.status==='succeeded');stop();
+ assert.equal(posts,1,'recovery with stale legacy directory must not resend');
+ const packet=events.getEvidence(ws,'send-one') as any;
+ assert.equal(packet.sendTool,'opencode_task_send');assert.deepEqual(packet.delivery,delivery);
+ const native=events.getOpenCodeTask(ws,'send-one')!;
+ const review={workspaceId:ws,workspaceRoot:workspace,operationId:'send-one',eventId:native.event_id!,evidenceSha256:packet.evidenceSha256,decision:'REWORK' as const};
+ // Fixture-only receiving turn; this must never be used as live wakeup proof.
+ events.recordWebGptTurnAck(review);
+ await new CoachReviewGate({events,tasks:{} as any}).submit(review);
+ completed=false;
+ assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
+ assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
+ completed=true;await until(()=>operations.getOperation('rework-one')?.status==='succeeded');
+ assert.equal(events.getOpenCodeTask(ws,'rework-one')!.binding.sessionId,sessionId);
+ const getNative=events.getOpenCodeTask.bind(events);
+ events.getOpenCodeTask=(...args:Parameters<typeof getNative>)=>{
+  const run=getNative(...args);
+  return run&&args[1]==='send-one'?{...run,binding:{...run.binding,sessionId:'ses_unrelated'}}:run;
+ };
+ const mismatchedObservation=await client.callTool({name:'opencode_task_session_observe',arguments:{workspaceId:ws,sessionId,operationId:'send-one'}});
+ assert.equal(mismatchedObservation.isError??false,false);
+ assert.equal((mismatchedObservation.structuredContent as any).operation,undefined,'observation cannot project another Session operation');
+ events.getOpenCodeTask=getNative;
+ const reopened=new CoachReviewEventStore(join(root,'events'));assert.equal(reopened.managedOpenCodeSessionById(ws,sessionId)?.state,'READY');reopened.close();
+ receipts.prepare('UPDATE browser_notification_grants SET expires_at=0').run();
+ assert.throws(()=>events.assertDeliveryRoute(delivery),/ROUTE_NOT_CLAIMED/);
+ assert.equal((await send('expired')).isError,true);assert.equal(posts,2);
+ assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false);
+ receipts.prepare('UPDATE browser_notification_grants SET expires_at=?').run(Date.now()+60000);
+ const lostDoc=fixtureDocument.replace('task_id: fixture-task','task_id: lost-task'),lostPath='.devspace/coach/tasks/lost-task/TASK.md';
+ mkdirSync(join(workspace,'.devspace/coach/tasks/lost-task'),{recursive:true});writeFileSync(join(workspace,lostPath),lostDoc);
+ const lostTask=freezeTask(workspace,ws,{workspaceId:ws,taskId:'lost-task',taskPath:lostPath,version:1,sha256:sha256(lostDoc)});
+ lostReply=true;assert.equal((await create('lost-create',{task:lostTask})).isError,true);assert.equal(creates,2);
+ assert.equal((await create('lost-create',{task:lostTask})).isError,true);assert.equal(creates,2,'uncertain creates never POST twice');
+ const lostStatus=(await status('lost-create')).structuredContent as any;
+ assert.equal(lostStatus.binding.state,'UNCERTAIN');assert.equal(lostStatus.binding.acceptedSessionId,null);
+ assert.equal(lostStatus.binding.recovery,'UNCERTAIN_DO_NOT_CREATE_OR_ADOPT');
+ assert.equal((await create('lost-replacement',{task:lostTask})).isError,true);assert.equal(creates,2,'a new ID cannot bypass an uncertain task binding');
+ assert.equal(events.browserRouteClaim(delivery.workspaceId)?.nonce,'2'.repeat(32),'legacy authority untouched');
+ const ro=new McpServer({name:'managed-ro',version:'1'}),rc=new Client({name:'managed-ro-client',version:'1'});
+ registerManagedOpenCodeTools(ro,{...ctx,config:{...ctx.config,readOnly:true}} as ServerContext);
+ const [ra,rb]=InMemoryTransport.createLinkedPair();await ro.connect(rb);await rc.connect(ra);
+ assert.deepEqual((await rc.listTools()).tools.map(t=>t.name).sort(),['opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']);
+ await rc.close();await ro.close();
+ console.log('OPENCODE_MANAGED_PASS: isolated MCP create/reconcile/replay/send/restart, selection and namespace/expiry enforcement. NOT live acceptance.');
+}finally{
+ releaseCreate();
+ ctx.opencodeRecoveryAbort.abort();await until(()=>ctx.opencodeSettlingOperations.size===0);
+ OpenCodeSessionAdapter.authorize=originalAuthorize;OpenCodeSessionAdapter.createTaskSession=originalCreate;
+ for(const key of ['DEVSPACE_OPENCODE_TASK_SESSIONS','DEVSPACE_OPENCODE_TEST_DIRECTORY']){if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];}
+ await client.close();await server.close();receipts.close();events.close();operations.close();rmSync(root,{recursive:true,force:true});
+}

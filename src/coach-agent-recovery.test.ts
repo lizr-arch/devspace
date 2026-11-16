@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { registerProjectTaskTool } from "./server/tools-tasks.js";
 import { setToolQuarantineGuard } from "./server/server-helpers.js";
 import type { ServerContext } from "./server/server-types.js";
+import {fixtureTask} from "./coach-contract-fixture.js";
 const root=mkdtempSync(join(tmpdir(),"coach-b3-recovery-"));
 const state=join(root,"state"),fingerprint="a".repeat(64),other="b".repeat(64);
 let db=new CoachReviewEventStore(state);
@@ -74,8 +75,8 @@ try {
     spawn:()=>{spawned=true;throw new Error("SHOULD_NEVER_SPAWN");},
   });
   assert.throws(()=>native.run({workspaceId:"w1",workspaceRoot:root,
-    operationId:"new-operation-after-crash",prompt:"test",model:"gpt-6-luna",
-    reasoningEffort:"none",sandbox:"workspace-write"}),/QUARANTINED/);
+     operationId:"new-operation-after-crash",prompt:"test",model:"gpt-6-luna",
+     reasoningEffort:"none",sandbox:"workspace-write",task:fixtureTask(root,"w1")}),/QUARANTINED/);
   assert.equal(spawned,false);
   // The existing ordinary project_task tool must also refuse to execute
   // inside a workspace with an unresolved Codex crash.

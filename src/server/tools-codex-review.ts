@@ -70,7 +70,8 @@ export function registerCodexReviewTools(server: McpServer, ctx: ServerContext):
     if(parentOperationId===operationId)throw new Error("COACH_REWORK_SAME_OPERATION");
     const review=ctx.coachReviewEvents.getReview(workspaceId,parentOperationId);
     const packet=ctx.coachReviewEvents.getEvidence(workspaceId,parentOperationId) as
-      {threadId?:unknown;finalFingerprint?:unknown;evidenceSha256?:unknown}|undefined;
+      {source?:unknown;threadId?:unknown;finalFingerprint?:unknown;evidenceSha256?:unknown}|undefined;
+    if(packet?.source==="opencode")throw new Error("OPENCODE_REWORK_USE_NATIVE_SESSION_SEND");
     if(!review || review.decision!=="REWORK" || !packet ||
       typeof packet.threadId!=="string" || typeof packet.finalFingerprint!=="string" ||
       packet.evidenceSha256!==review.evidence_sha256)

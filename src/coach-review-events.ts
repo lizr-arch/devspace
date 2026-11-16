@@ -1,4 +1,7 @@
 import { safeReportOutcome, type ReportOutcome } from "./coach-result-contract.js";
+import {deliveryRouteValid,installDeliveryRouteValidator,notificationDelivery,type CoachDelivery} from "./coach-delivery-route.js";
+import {initializeManagedOpenCodeSessions,readManagedOpenCodeSession,managedOpenCodeSessionById,managedOpenCodeSessionByTask,beginManagedOpenCodeSession,acceptManagedOpenCodeSession,markManagedOpenCodeSessionUncertain,type ManagedOpenCodeBinding} from "./opencode-managed-sessions.js";
+import type {TaskReference} from "./coach-task-contract.js";
 import {initializeOpenCodeTasks,beginOpenCodeTask,readOpenCodeTask,acceptOpenCodeTask,finishOpenCodeTask,markOpenCodeTaskRunning,markOpenCodeTaskUncertain,type OpenCodeTaskBinding} from './opencode-task-progress.js';
 import {initializeRequirements,createRequirement,changeRequirement,requirementProgress,linkRequirementRun} from './coach-requirements.js';
 /** Native DevSpace coach event store; no project-local experiment DB. */
@@ -107,6 +110,7 @@ export class CoachReviewEventStore {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
     this.db = new Database(this.path);
+    installDeliveryRouteValidator(this.db);
     if (process.platform !== "win32") chmodSync(this.path, 0o600);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 10000");
@@ -218,6 +222,7 @@ export class CoachReviewEventStore {
       this.db.pragma("user_version = 5");
       initializeRequirements(this.db);
       initializeOpenCodeTasks(this.db);
+      initializeManagedOpenCodeSessions(this.db);
     }).immediate();
   }
   /** Save initial selection for exact run scope. Idempotent only for identical
@@ -229,6 +234,13 @@ export class CoachReviewEventStore {
     linkRequirementRun(this.db,binding.workspaceId,binding.operationId,binding.task,'opencode');
   }).immediate();}
   getOpenCodeTask(workspaceId:string,operationId:string) {return readOpenCodeTask(this.db,workspaceId,operationId);}
+  getManagedOpenCodeSession(workspaceId:string,operationId:string){return readManagedOpenCodeSession(this.db,workspaceId,operationId);}
+  managedOpenCodeSessionByTask(workspaceId:string,task:TaskReference){return managedOpenCodeSessionByTask(this.db,workspaceId,task);}
+  markManagedOpenCodeSessionUncertain(workspaceId:string,operationId:string){return markManagedOpenCodeSessionUncertain(this.db,workspaceId,operationId);}
+  notificationDelivery(workspaceId:string){return notificationDelivery(this.db,workspaceId);}
+  managedOpenCodeSessionById(workspaceId:string,sessionId:string){return managedOpenCodeSessionById(this.db,workspaceId,sessionId);}
+  beginManagedOpenCodeSession(binding:ManagedOpenCodeBinding){return beginManagedOpenCodeSession(this.db,binding);}
+  acceptManagedOpenCodeSession(workspaceId:string,operationId:string,sessionId:string,ready=false){return acceptManagedOpenCodeSession(this.db,workspaceId,operationId,sessionId,ready);}
   acceptOpenCodeTask(workspaceId:string,operationId:string,userMessageId:string) {return acceptOpenCodeTask(this.db,workspaceId,operationId,userMessageId);}
   markOpenCodeTaskRunning(workspaceId:string,operationId:string,userMessageId:string) {return markOpenCodeTaskRunning(this.db,workspaceId,operationId,userMessageId);}
   markOpenCodeTaskUncertain(workspaceId:string,operationId:string) {return markOpenCodeTaskUncertain(this.db,workspaceId,operationId);}
@@ -239,7 +251,11 @@ export class CoachReviewEventStore {
       const run=readOpenCodeTask(this.db,workspaceId,operationId);
       if(!run||run.user_message_id!==userMessageId)throw Error('OPENCODE_TASK_ACCEPTANCE_REQUIRED');
       if(packet.workspaceId!==workspaceId||packet.operationId!==operationId||packet.source!=='opencode'||packet.userMessageId!==userMessageId||
-        packet.sessionId!==run.binding.sessionId||packet.requestHash!==run.binding.requestHash||JSON.stringify(packet.task)!==JSON.stringify(run.binding.task))throw Error('OPENCODE_TASK_EVIDENCE_IDENTITY');
+        packet.sessionId!==run.binding.sessionId||packet.requestHash!==run.binding.requestHash||JSON.stringify(packet.task)!==JSON.stringify(run.binding.task)||
+        packet.sourceRoot!==run.binding.directory||packet.stageId!==run.binding.stageId||
+        JSON.stringify(packet.delivery)!==JSON.stringify(run.binding.delivery)||packet.parentOperationId!==run.binding.parentOperationId||
+        packet.sendTool!==run.binding.sendTool||
+        (run.binding.model&&JSON.stringify(packet.model)!==JSON.stringify(run.binding.model)))throw Error('OPENCODE_TASK_EVIDENCE_IDENTITY');
       if(run.event_id)return {eventId:run.event_id,evidence:this.getEvidenceByEvent(workspaceId,run.event_id)};
       const evidenceSha256=createHash('sha256').update(JSON.stringify(packet)).digest('hex');
       const evidence={...packet,evidenceSha256};
@@ -815,9 +831,10 @@ export class CoachReviewEventStore {
   browserRouteClaim(workspaceId:string):{nonce:string;url:string}|undefined {
     return this.db.prepare("SELECT nonce,url FROM coach_browser_route_claims WHERE workspace_id=?").get(workspaceId) as {nonce:string;url:string}|undefined;
   }
-  assertDeliveryRoute(delivery:{workspaceId:string;nonce:string}):void {
-    if(!delivery||!ID.test(delivery.workspaceId)||!/^[a-f0-9]{32}$/.test(delivery.nonce)||
-       this.browserRouteClaim(delivery.workspaceId)?.nonce!==delivery.nonce)
+  assertDeliveryRoute(delivery:CoachDelivery):void {
+    let valid=false;
+    try{valid=deliveryRouteValid(this.db,delivery);}catch{/* Missing/invalid receipt stores grant no authority. */}
+    if(!valid)
       throw new Error("COACH_DELIVERY_ROUTE_NOT_CLAIMED");
   }
   recordWebGptTurnAck(input:{workspaceId:string;operationId:string;eventId:number;evidenceSha256:string}):unknown {

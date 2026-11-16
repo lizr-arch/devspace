@@ -2,10 +2,16 @@
 import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
 import {taskReferenceSchema,type TaskReference} from './coach-task-contract.js';
+import type {CoachDelivery} from './coach-delivery-route.js';
 
 export interface OpenCodeTaskBinding {
   workspaceId:string;operationId:string;sessionId:string;directory:string;
   task:TaskReference;stageId:string;requestHash:string;
+  delivery?:CoachDelivery;
+  parentOperationId?:string;
+  model?:{providerID:string;id:string;variant?:string};
+  agent?:string;
+  sendTool?:"opencode_task_send";
 }
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 export function initializeOpenCodeTasks(db:Database.Database){
@@ -28,6 +34,8 @@ export function beginOpenCodeTask(db:Database.Database,binding:OpenCodeTaskBindi
   if(binding.task.workspaceId!==binding.workspaceId)throw Error('OPENCODE_TASK_BINDING_SCOPE');
   const json=JSON.stringify(binding),old=readOpenCodeTask(db,binding.workspaceId,binding.operationId);
   if(old){if(old.binding_json!==json)throw Error('OPENCODE_TASK_BINDING_CONFLICT');return;}
+  if(binding.parentOperationId&&db.prepare("SELECT 1 FROM coach_opencode_task_runs WHERE workspace_id=? AND json_extract(binding_json,'$.parentOperationId')=?").get(binding.workspaceId,binding.parentOperationId))
+    throw Error('OPENCODE_REWORK_PARENT_ALREADY_USED');
   db.prepare('INSERT INTO coach_opencode_task_runs VALUES(?,?,?,?,\'UNCERTAIN\',NULL,NULL,?)').run(binding.workspaceId,binding.operationId,json,digest(json),new Date().toISOString());
 }
 export function acceptOpenCodeTask(db:Database.Database,workspaceId:string,operationId:string,userMessageId:string){

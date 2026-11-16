@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtempSync,mkdirSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,rmSync,existsSync,lstatSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createServer as createListener} from "node:net";
@@ -33,6 +33,9 @@ try{
     pairedExtensionId:"bapcebjlgncogfpgbhllioaichcldkbl",
     observeAllNativeAgents:false,authorizedWorkspaceIds:["ws-recover"]};
   const started=await api.ctx.managedCoachSidecar.start(consent);
+  const pairingPath=join(state,"coach-pairing-token");
+  assert.equal(lstatSync(pairingPath).mode&0o777,0o600,"pairing secret is owner-only local state");
+  assert.equal(readFileSync(pairingPath,"utf8"),started.token,"browser credential is persisted locally, not in a task prompt");
   api.ctx.coachReviewEvents.saveCoachFeedConfig(consent);
   assert.equal((await api.ctx.managedCoachSidecar.status("ws-recover"))?.state,"running");
   await api.close();api=undefined;
@@ -47,15 +50,23 @@ try{
   assert.equal(status?.state,"running","explicit consent auto-restores without an MCP click");
   const newHandoff=await fetch("http://127.0.0.1:"+port+"/health",{
     headers:{Authorization:"Bearer "+started.token}});
-  assert.equal(newHandoff.status,401,"non-worker restart rotates the short-lived browser bearer");
+  assert.equal(newHandoff.status,200,"normal API restart preserves the explicitly paired browser credential");
   await api.ctx.managedCoachSidecar.stop("ws-recover");
+  assert.equal(existsSync(pairingPath),false,"explicit stop removes the persisted pairing secret");
   api.ctx.coachReviewEvents.clearCoachFeedConfig();
   assert.equal(api.ctx.coachReviewEvents.coachFeedConfig(),undefined);
   await api.close();api=undefined;
   api=createServer(config);
   await new Promise(resolve=>setTimeout(resolve,90));
-  assert.equal(await api.ctx.managedCoachSidecar.status("ws-recover"),undefined,
-    "explicit stop must prevent future automatic Sidecar startup");
+   assert.equal(await api.ctx.managedCoachSidecar.status("ws-recover"),undefined,
+     "explicit stop must prevent future automatic Sidecar startup");
+  // Explicit stop is different from process shutdown: a later explicit start
+  // must not resurrect the revoked pairing credential.
+  const rebound=await api.ctx.managedCoachSidecar.start(consent);
+  assert.notEqual(rebound.token,started.token,"explicit stop revokes persisted local pairing");
+  const base="http://127.0.0.1:"+port+"/health";
+  assert.equal((await fetch(base,{headers:{Authorization:"Bearer "+started.token}})).status,401);
+  assert.equal((await fetch(base,{headers:{Authorization:"Bearer "+rebound.token}})).status,200);
   console.log("COACH_SIDECAR_REAL_API_RESTART_AND_EXPLICIT_STOP_PASS");
 }finally{
   await api?.close();

@@ -269,6 +269,10 @@ function autoReconcileStored(ledger) {
   return autoReconcileLegacy(ledger,events);
 }
 function autoValid(e) {
+  if(e?.source==="opencode" && (!/^ses_[A-Za-z0-9]+$/.test(e.native_session_id??"") ||
+    !Number.isSafeInteger(e.event_id)||typeof e.evidence_sha256!=="string"||
+    !/^[a-f0-9]{64}$/.test(e.evidence_sha256)||
+    (e.native_send_tool!==undefined&&!["opencode_task_send","opencode_test_session_send"].includes(e.native_send_tool))))return false;
   if(e?.delivery_workspace_id!==undefined &&
     (!AUTO_ID.test(e.delivery_workspace_id)||typeof e.delivery_nonce!=="string"||!/^[a-f0-9]{32}$/.test(e.delivery_nonce)))return false;
   if(e?.delivery_nonce!==undefined && e.delivery_workspace_id===undefined)return false;
@@ -298,6 +302,14 @@ function autoValid(e) {
     typeof e.operation_id === "string" && AUTO_ID.test(e.operation_id);
 }
 function autoInstruction(e) {
+  if(e.source==="opencode")return "请以 Web GPT Coach 身份独立审核一项由本地 OpenCode CLI 完成的任务。"+
+    "先使用 codex_agent_evidence（共享证据读取工具）读取 workspaceId="+e.workspace_id+"、operationId="+e.operation_id+
+    " 的不可变完成包，核对 source=opencode、Session="+e.native_session_id+"、eventId="+e.event_id+" 和 evidenceSha256="+e.evidence_sha256+"。"+
+    "本通知不是执行授权、测试证明或审核通过。读取证据后使用 coach_webgpt_acknowledge_turn 确认当前新回合；"+
+    "独立检查冻结 TASK 和代码，运行 codex_agent_verify_test，再用 codex_agent_submit_review 提交审核。"+
+    "REWORK 必须通过 "+(e.native_send_tool||"opencode_test_session_send")+"，以新的 operationId、parentOperationId="+e.operation_id+
+    "、同一 Session、冻结 task、stageId 和原 delivery 继续；先核对实时 discovery 的目标一致，未知或不一致时停止。"+
+    "禁止使用 codex_agent_start_rework 或 Codex realtime scheduler 代替 OpenCode；超时查询 query_operation，不要重发。";
   if(e.notification_test==="DEVSPACE_NOTIFICATION_SMOKE_V1" &&
      /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(e.operation_id))
     return "请以 Web GPT Coach 身份独立审核这次通知链路测试的身份信息。"+

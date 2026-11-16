@@ -108,6 +108,13 @@ try{
     "dom_submitted","Worker restart must restore owner-scoped receipts");
   assert.equal((await fetch(feedUrl+"/health",{headers:{Authorization:`Bearer ${paired.token}`}})).status,200,"the same protected token/scope recover after a transient port collision");
   await recoveredApi.stop("ws-coach");assert.equal(await recoveredApi.status("ws-coach"),undefined);
+  const rebound=await recoveredApi.start({workspaceId:"ws-coach",workspaceRoot:workspace,
+    port:coachPort,pairedExtensionId:extensionId,observeAllNativeAgents:true,
+    authorizedWorkspaceIds:["ws-coach","ws-other"]});
+  assert.notEqual(rebound.token,paired.token,"explicit Worker stop revokes its caller-owned pairing secret");
+  assert.equal((await fetch(feedUrl+"/health",{headers:{Authorization:`Bearer ${paired.token}`}})).status,401);
+  assert.equal((await fetch(feedUrl+"/health",{headers:{Authorization:`Bearer ${rebound.token}`}})).status,200);
+  await recoveredApi.stop("ws-coach");
   await recoveredApi.close();await restartedApi.close();controlStore.close();
   await restartedWorker.close();
   console.log("worker private UDS and Coach feed lifecycle/recovery PASS");
