@@ -258,7 +258,7 @@ chrome.runtime.onMessage.addListener((message,_sender,sendResponse) => {
         await chrome.storage.session.remove(KEY);
         await chrome.storage.session.remove("coachAutoTarget");
         await chrome.storage.session.remove("coachAutoPendingBinds");
-        await chrome.storage.local.remove([NATIVE_CONSENT,"coachAutoRoutes"]);
+        await chrome.storage.local.remove([NATIVE_CONSENT,"coachAutoRoutes","coachChannelRequests"]);
         await feedCheck();
         return {ok:true};
       }catch{return {ok:false,message:"unpair_incomplete"};}

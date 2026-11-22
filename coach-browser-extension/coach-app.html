@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevSpace · 对话与任务</title><link rel="stylesheet" href="coach-app.css"></head>
+<body>
+<header><a class="brand" href="#home" aria-label="DevSpace 首页">D <strong>DevSpace</strong></a><span id="service" role="status">检查连接…</span></header>
+<main>
+  <div id="feedback" role="status" aria-live="polite" hidden></div>
+  <section id="home">
+    <p class="eyebrow">当前对话</p><h1 id="connection">正在检查</h1><p id="connection-note" class="muted"></p>
+    <div id="project-switch" hidden><label for="current-channel">项目连接</label><select id="current-channel"></select></div>
+    <div id="home-primary"></div>
+    <div id="latest-task" class="card" hidden></div>
+    <p class="footnote">通知授权不等于执行授权或审核批准。</p>
+  </section>
+  <section id="wizard" hidden>
+    <p id="step-label" class="eyebrow"></p><h1 id="step-title"></h1>
+    <div id="wizard-content"></div>
+    <div class="actions"><button id="wizard-back" class="secondary">取消</button><button id="wizard-next" class="primary">下一步</button></div>
+  </section>
+  <section id="tasks-view" hidden>
+    <div class="heading"><h1>任务中心</h1><button id="refresh-tasks" class="secondary">刷新</button></div>
+    <label for="task-channel">项目连接</label><select id="task-channel"></select>
+    <label for="task-filter">显示任务</label><select id="task-filter"><option value="all">全部</option><option value="active">执行中</option><option value="review">待审核</option><option value="done">已完成审核</option></select>
+    <p class="muted">最近 50 条 OpenCode 通道任务。旧任务与其他执行器见历史进度。</p>
+    <div id="task-list" aria-live="polite"></div>
+    <a href="backlog.html" target="_blank" rel="noopener">历史需求与其他执行器进度 ↗</a>
+  </section>
+  <section id="connections-view" hidden>
+    <div class="heading"><h1>管理连接</h1><button id="add-connection" class="secondary">新增连接</button></div>
+    <p class="muted">每条任务只发往派发时指定的通道，不会双播或自动转移。</p>
+    <div id="connection-list"></div>
+  </section>
+  <section id="settings-view" hidden>
+    <h1>设置与诊断</h1>
+    <div class="card"><h2>本机连接</h2><p id="settings-service"></p><button id="pair-local" class="secondary">连接本机服务</button><button id="refresh-state" class="secondary">刷新状态</button></div>
+    <div class="card"><h2>使用范围</h2><p>仅列出本机已批准的项目。新增文件访问范围、创建代码工作树或派发任务，需要在 Web GPT 中明确提出；本插件不会替你增加权限。</p></div>
+    <details><summary>连接详情</summary><pre id="diagnostics"></pre></details>
+    <a href="popup.html" target="_blank" rel="noopener">高级诊断与旧版连接 ↗</a>
+    <a href="panel.html" target="_blank" rel="noopener">原始任务观察与审计 ↗</a>
+    <p class="footnote">网页提交、Web GPT ACK、独立测试、正式审核是不同状态。DSH 连接仍为独立高级能力，不代表已通过本流程验收。</p>
+    <p id="version" class="muted"></p>
+  </section>
+</main>
+<nav aria-label="主导航"><button data-view="home" aria-current="page">首页</button><button data-view="tasks-view">任务</button><button data-view="connections-view">连接</button><button data-view="settings-view">设置</button></nav>
+<script src="coach-ui-model.js"></script><script src="coach-app.js"></script>
+</body></html>

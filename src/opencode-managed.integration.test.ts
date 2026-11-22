@@ -15,6 +15,7 @@ import {freezeTask,sha256} from './coach-task-contract.js';
 import {OpenCodeSessionAdapter} from './opencode-session-adapter.js';
 import {registerManagedOpenCodeTools,startOpenCodeSessionRecovery} from './server/tools-opencode-session.js';
 import type {ServerContext} from './server/server-types.js';
+import {initializeNotificationChannels,createNotificationChannel} from './coach-notification-channels.js';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'managed-opencode-'))),workspace=join(root,'project');mkdirSync(workspace);
 const ws='ws_managed',sessionId='ses_managedfixture',model={providerID:'openai',id:'fixture',variant:'medium'};
@@ -56,6 +57,21 @@ try{
  assert.throws(()=>events.assertDeliveryRoute({...delivery,source:undefined}),/ROUTE_NOT_CLAIMED/);
  const destination=await client.callTool({name:'opencode_task_delivery',arguments:{workspaceId:delivery.workspaceId}});
  assert.equal((destination.structuredContent as any).destination.ownerIdentityVerified,false);
+ initializeNotificationChannels(receipts);
+ const channel=createNotificationChannel(receipts,{workspaceId:delivery.workspaceId,channelId:'ch_'+'a'.repeat(32),nonce:'b'.repeat(32),
+   url:'https://chatgpt.com/g/project/c/12345678',tabId:7,label:'exact MCP channel',createdAt:Date.now()},[delivery.workspaceId]);
+ const channels=await client.callTool({name:'opencode_task_channels',arguments:{workspaceId:delivery.workspaceId}});
+ assert.equal((channels.structuredContent as any).channels.length,1);
+ assert.equal((channels.structuredContent as any).channels[0].channelId,channel.channel_id);
+ assert.equal(Object.hasOwn((channels.structuredContent as any).channels[0],'nonce'),false);
+ assert(!JSON.stringify(channels.structuredContent).includes(channel.nonce),'channel inventory does not disclose the grant nonce');
+ assert.equal((await client.callTool({name:'opencode_task_channels',arguments:{workspaceId:'outside'}})).isError,true);
+ const exact=await client.callTool({name:'opencode_task_delivery',arguments:{workspaceId:delivery.workspaceId,channelId:channel.channel_id}});
+ assert.equal((exact.structuredContent as any).destination.delivery.consentRevision,1);
+ assert.equal((exact.structuredContent as any).destination.chatUrl,channel.chat_url);
+ const legacyAgain=await client.callTool({name:'opencode_task_delivery',arguments:{workspaceId:delivery.workspaceId}});
+ assert.equal((legacyAgain.structuredContent as any).destination.delivery.channelId,undefined,'legacy lookup never auto-selects a channel');
+ assert.equal(creates,0,'discovery creates no native Session');
  const accept=events.acceptManagedOpenCodeSession.bind(events);let gap=true;
  events.acceptManagedOpenCodeSession=(...args:Parameters<typeof accept>)=>{if(gap){gap=false;throw Error('acceptance journal gap');}return accept(...args);};
  const firstCreate=create('create-one');await until(()=>creates===1);
@@ -146,7 +162,7 @@ try{
  const ro=new McpServer({name:'managed-ro',version:'1'}),rc=new Client({name:'managed-ro-client',version:'1'});
  registerManagedOpenCodeTools(ro,{...ctx,config:{...ctx.config,readOnly:true}} as ServerContext);
  const [ra,rb]=InMemoryTransport.createLinkedPair();await ro.connect(rb);await rc.connect(ra);
- assert.deepEqual((await rc.listTools()).tools.map(t=>t.name).sort(),['opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']);
+ assert.deepEqual((await rc.listTools()).tools.map(t=>t.name).sort(),['opencode_task_channels','opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']);
  await rc.close();await ro.close();
  console.log('OPENCODE_MANAGED_PASS: isolated MCP create/reconcile/replay/send/restart, selection and namespace/expiry enforcement. NOT live acceptance.');
 }finally{

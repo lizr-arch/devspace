@@ -8,6 +8,7 @@ import {registerAppTool,textBlock} from "./server-helpers.js";
 import {resultOutputSchema} from "./server-types.js";
 import {verifyTask,prepareTaskResults,taskBootstrap,taskReferenceSchema} from '../coach-task-contract.js';
 import {deliverySchema} from '../coach-delivery-route.js';
+import {channelIdSchema} from '../coach-notification-channels.js';
 import {isPathInsideRoot} from '../roots.js';
 import {configuredOpenCodeTarget,openCodeSendInput} from '../opencode-session-contract.js';
 import {checkReport} from '../coach-result-contract.js';
@@ -19,15 +20,25 @@ export const managedOpenCodeEnabled=()=>process.env.DEVSPACE_OPENCODE_TASK_SESSI
 /** Explicitly enabled task workflow; no legacy global pin is repointed. */
 export function registerManagedOpenCodeTools(server:McpServer,ctx:ServerContext):void{
   if(!managedOpenCodeEnabled())return;
-  registerAppTool(server,"opencode_task_delivery",{
-    title:"Inspect one existing OpenCode notification destination",
-    description:"Read the active paired-extension notification grant for the explicitly selected delivery workspace. Returns exact chat/tab, expiry and delivery reference, never bearer credentials. Does not bind/rebind, grant owner identity, create consent, or select a conversation by recency. Compare the returned chat URL to the user's intended destination before dispatch.",
-    inputSchema:{workspaceId:id},outputSchema:resultOutputSchema({destination:z.unknown()}),
+  registerAppTool(server,"opencode_task_channels",{
+    title:"List explicitly authorized notification channels for one workspace",
+    description:"Read-only discovery of active paired-extension channels for the exact open workspace. No automatic selection by recency, binding, renewal or owner authority. Match the intended exact ChatGPT URL, then call opencode_task_delivery with workspaceId and channelId. Multiple matching channels are ambiguity: stop and ask the user.",
+    inputSchema:{workspaceId:id},outputSchema:resultOutputSchema({channels:z.unknown()}),
     _meta:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },async({workspaceId})=>{
     ctx.workspaces.getWorkspace(workspaceId);
+    return {content:[textBlock("Existing notification channels only; no authority created.")],
+      structuredContent:{result:"ok",channels:ctx.coachReviewEvents.notificationChannels(workspaceId)}};
+  });
+  registerAppTool(server,"opencode_task_delivery",{
+    title:"Inspect one existing OpenCode notification destination",
+    description:"Read the active paired-extension notification grant for the explicitly selected delivery workspace and optional exact channelId. With channelId returns a versioned independent notification channel; without it reads only the legacy workspace grant, never selects a channel. Returns exact chat/tab, expiry and delivery reference, never bearer credentials. Does not bind/rebind, grant owner identity, create consent, or select by recency. Compare the exact chat URL before dispatch.",
+    inputSchema:{workspaceId:id,channelId:channelIdSchema.optional()},outputSchema:resultOutputSchema({destination:z.unknown()}),
+    _meta:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({workspaceId,channelId})=>{
+    ctx.workspaces.getWorkspace(workspaceId);
     return {content:[textBlock("Existing exact notification destination; no authority created.")],
-      structuredContent:{result:"ok",destination:ctx.coachReviewEvents.notificationDelivery(workspaceId)}};
+      structuredContent:{result:"ok",destination:ctx.coachReviewEvents.notificationDelivery(workspaceId,channelId)}};
   });
   registerAppTool(server,"opencode_task_session_status",{
     title:"Inspect the durable OpenCode task Session binding",
@@ -63,7 +74,7 @@ export function registerManagedOpenCodeTools(server:McpServer,ctx:ServerContext)
     title:"Create and bind an OpenCode task session",
     description:"Create exactly one native root Session for a frozen task in the exact open workspace, bound to an existing paired Chrome review-notification grant. Does NOT send the developer prompt or open a terminal window. Explicit model/agent required. Duplicate operation IDs never create another Session; uncertain creation must be reconciled, never resent. No arbitrary session adoption, global permission changes or owner impersonation.",
     inputSchema:{workspaceId:id,operationId:id,task:taskReferenceSchema,
-      delivery:deliverySchema.extend({source:z.literal("paired_chrome_extension")}),
+      delivery:deliverySchema.safeExtend({source:z.literal("paired_chrome_extension")}),
       title:z.string().min(1).max(200),agent:id,
       model:z.object({providerID:id,id:id,variant:id.optional()}).strict()},
     outputSchema:resultOutputSchema({session:z.unknown()}),

@@ -368,7 +368,7 @@ export function exposedToolNames(
     if(!config.readOnly)tools.push("opencode_test_session_send");
   }
   if(process.env.DEVSPACE_OPENCODE_TASK_SESSIONS==="true"){
-    tools.push("opencode_task_session_observe","opencode_task_session_status","opencode_task_delivery");
+    tools.push("opencode_task_session_observe","opencode_task_session_status","opencode_task_delivery","opencode_task_channels");
     if(!config.readOnly)tools.push("opencode_task_session_create","opencode_task_send");
   }
   return tools;

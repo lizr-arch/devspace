@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DevSpace Coach Watch",
-  "version": "0.3.26",
-  "description": "Opt-in, workspace-scoped delivery of local Codex review events to explicitly bound ChatGPT conversations.",
+  "version": "0.4.0",
+  "description": "Explicit project notification channels and independent task review for ChatGPT and local agents.",
   "permissions": [
     "alarms",
     "storage",
@@ -34,10 +34,10 @@
     "service_worker": "worker.js"
   },
   "action": {
-    "default_popup": "popup.html",
-    "default_title": "DevSpace review queue"
+    "default_popup": "coach-app.html",
+    "default_title": "DevSpace · 对话与任务"
   },
   "side_panel": {
-    "default_path": "panel.html"
+    "default_path": "coach-app.html"
   }
 }

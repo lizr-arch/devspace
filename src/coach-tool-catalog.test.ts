@@ -70,7 +70,7 @@ const previousManaged=process.env.DEVSPACE_OPENCODE_TASK_SESSIONS;
 try{
  process.env.DEVSPACE_OPENCODE_TASK_SESSIONS='true';
  const managed=exposedToolNames(regular,toolNamesFor(regular)),managedRo=exposedToolNames(readOnly,toolNamesFor(readOnly));
- for(const tool of ['opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']){
+ for(const tool of ['opencode_task_channels','opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']){
   assert(managed.includes(tool));assert(managedRo.includes(tool));assert.equal(requiredCapabilityForTool(tool),'workspace.read');
  }
  for(const tool of ['opencode_task_session_create','opencode_task_send']){
