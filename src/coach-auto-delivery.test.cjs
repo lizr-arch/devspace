@@ -501,7 +501,8 @@ test("leaving the bound conversation explicitly pauses, returning does not auto-
 });
 test("only explicit unpair removes persistent route consent",()=>{
  const original=readFileSync(join(root,"worker.js"),"utf8");
- assert.match(original,/local.remove\(\[NATIVE_CONSENT,"coachAutoRoutes"\]\)/);
+ assert.match(original,/local.remove\(\[NATIVE_CONSENT,"coachAutoRoutes","coachChannelRequests"\]\)/,
+   "unpair must also remove pending channel-creation consent so status cannot resurrect a route");
 });
 test("unpairing sidecar removes ability to send new events",async()=>{
  const h=workerHarness();await h.msg("COACH_AUTO_BIND",{workspaceId:"ws-qa"});await h.msg("COACH_AUTO_ENABLE",{workspaceId:"ws-qa"});

@@ -62,6 +62,9 @@
     "test:coach:multiroute": "node --import tsx src/coach-multiroute.test.ts && node --import tsx src/coach-multiroute.integration.test.ts && node --test src/coach-multiroute-extension.test.cjs",
     "test:coach:principal": "node --import tsx src/coach-routes/route-principal.test.ts",
     "test:coach:codex-notification": "tsx src/coach-codex-notification.integration.test.ts",
+    "test:coach:channels": "tsx src/coach-notification-channels.test.ts && tsx src/coach-channels.integration.test.ts && node --test src/coach-channel-ui.test.cjs",
+    "test:coach:channels:browser": "node scripts/test-coach-channel-browser.mjs",
+    "test:coach:channels:extension": "node --import tsx scripts/test-coach-channel-extension.mjs",
     "test:coach:backlog": "node --test src/coach-notification-backlog.test.cjs src/coach-user-progress.test.cjs && node --import tsx src/coach-notification-backlog.integration.test.ts",
     "test:coach:requirements": "node --test src/coach-user-progress.test.cjs && node --import tsx src/coach-requirements.integration.test.ts"
   },

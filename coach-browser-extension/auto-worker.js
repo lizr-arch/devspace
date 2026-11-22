@@ -223,7 +223,7 @@ async function autoMultiBindPoll(pair, epoch) {
   return {changed, claimed};
 }
 function autoKey(e) {return (e.workspace_id||"unknown") + ":" + e.operation_id + ":" + e.event_id;}
-function autoDeliveryWorkspace(e) {return e.delivery_workspace_id||e.workspace_id;}
+function autoDeliveryWorkspace(e) {return e.delivery_channel_id||e.delivery_workspace_id||e.workspace_id;}
 // The legacy Sidecar omitted workspace_id. Reconcile identities only after a
 // trusted feed supplies the exact same (operation_id, event_id) pair.
 // Keep a "merged" audit marker, never silently discard a prior send outcome.
@@ -276,6 +276,9 @@ function autoValid(e) {
   if(e?.delivery_workspace_id!==undefined &&
     (!AUTO_ID.test(e.delivery_workspace_id)||typeof e.delivery_nonce!=="string"||!/^[a-f0-9]{32}$/.test(e.delivery_nonce)))return false;
   if(e?.delivery_nonce!==undefined && e.delivery_workspace_id===undefined)return false;
+  if(e?.delivery_channel_id!==undefined&&(!/^ch_[a-f0-9]{32}$/.test(e.delivery_channel_id)||
+    !e.delivery_workspace_id||!Number.isSafeInteger(e.delivery_consent_revision)||e.delivery_consent_revision<1))return false;
+  if(e?.delivery_consent_revision!==undefined&&!e.delivery_channel_id)return false;
   // DSH mailbox wakes carry a string identity and no review report. They are
   // delivered only to the explicitly bound workspace conversation.
   if(e && e.event_type === "DSH_MAILBOX_WAKE")
@@ -362,7 +365,8 @@ async function autoState() {
     multiRoutes:multi, multiEnabled,
     pendingRouteBinding:ROUTE_GATE?Object.values(await autoMultiPending()):[],
     url:entries.length===1?entries[0][1]?.url||"":entries.length?entries.length+" 个工作区对话已绑定":"",
-    routes:entries.map(([workspaceId,route])=>({workspaceId,url:route?.url||"",enabled:!!route?.enabled,tabReady:Number.isSafeInteger(route?.tabId),grantSource:route?.grantSource||"",grantVerified:typeof route?.nonce==="string" && /^[a-f0-9]{32}$/.test(route.nonce)})),
+    routes:entries.map(([workspaceId,route])=>({workspaceId,...(route?.channelId?{channelId:route.channelId,projectWorkspaceId:route.workspaceId,tabId:route.tabId}:{}),
+      url:route?.url||"",enabled:!!route?.enabled,tabReady:Number.isSafeInteger(route?.tabId),grantSource:route?.grantSource||"",grantVerified:typeof route?.nonce==="string" && /^[a-f0-9]{32}$/.test(route.nonce)})),
     version:autoVersion(),lastCheck,
     pendingBinding:Object.values((await chrome.storage.session.get(AUTO_BIND_PENDING))[AUTO_BIND_PENDING]||{}),
     blocking:summary.needs_attention>0 ?
@@ -441,7 +445,143 @@ async function autoNotificationScope() {
   const data=await response.json().catch(()=>null);
   if(!Array.isArray(data?.workspaceIds)||data.workspaceIds.some(id=>!AUTO_ID.test(id)))
     return {ok:false,error:"Sidecar 工作区授权列表无效"};
-  return {ok:true,workspaceIds:data.workspaceIds,grants:Array.isArray(data.grants)?data.grants:[]};
+   return {ok:true,workspaceIds:data.workspaceIds,grants:Array.isArray(data.grants)?data.grants:[],
+     channels:Array.isArray(data.channels)?data.channels:[],projects:Array.isArray(data.projects)?data.projects:[],
+     channelProtocol:data.channelProtocol||0,projectNames:data.projectNames||{}};
+}
+// An uncertain create is recovered by persisted identity, never a replacement.
+async function channelApi(path,body){
+  const pair=(await chrome.storage.session.get("coachPairing")).coachPairing;
+  if(!pair||!AUTO_TOKEN.test(pair.token))throw Error("本机未配对，请在设置中连接本机服务");
+  const response=await fetch("http://127.0.0.1:"+pair.port+path,{method:body?"POST":"GET",cache:"no-store",
+    headers:{Authorization:"Bearer "+pair.token,...(body?{"Content-Type":"application/json"}:{})},
+    ...(body?{body:JSON.stringify(body)}:{})});
+  const result=await response.json();
+  if(!response.ok){const error=Error(result.error||"本机服务拒绝请求");error.httpStatus=response.status;throw error;}
+  return result;
+}
+function channelMatches(c,r){
+  return c.channel_id===r.channelId&&c.workspace_id===r.workspaceId&&c.chat_url===r.url&&
+    c.tab_id===r.tabId&&c.nonce===r.nonce&&c.consent_revision===1&&
+    c.source==="paired_chrome_extension"&&c.permission==="review_notification_only";
+}
+async function channelSaveGranted(c,r,expectedEpoch=autoRouteMutationEpoch){
+  if(!channelMatches(c,r)||c.revoked_at||c.expires_at<=Date.now())throw Error("通知授权无效或响应不匹配");
+  const tab=await chrome.tabs.get(r.tabId).catch(()=>null);
+  if(autoCanonical(tab?.url)!==r.url)throw Error("原标签页地址已变化；授权已保存但未启用，请在连接管理中处理");
+  const routes=await autoTarget();
+  if(expectedEpoch!==autoRouteMutationEpoch)throw Error("连接授权已变化，停止恢复");
+  if(!routes[c.channel_id]){
+    routes[c.channel_id]={channelId:c.channel_id,workspaceId:c.workspace_id,label:c.label,url:c.chat_url,tabId:c.tab_id,
+      nonce:c.nonce,consentRevision:c.consent_revision,expiresAt:c.expires_at,grantSource:c.source,permission:c.permission,enabled:true};
+    autoRouteMutationEpoch++;
+    await chrome.storage.local.set({[AUTO_SESSION]:routes,[AUTO_REVOKED]:false});
+  }
+  const requests=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{};
+  delete requests[c.channel_id];await chrome.storage.local.set({coachChannelRequests:requests});
+}
+async function channelSnapshot(){
+  const epoch=autoRouteMutationEpoch;
+  const scope=await autoNotificationScope();
+  if(!scope.ok)return scope;
+  const requests=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{};
+  if(epoch!==autoRouteMutationEpoch)return {ok:false,error:"连接状态已变化，请刷新"};
+  let recoveryEpoch=epoch;
+  for(const c of scope.channels){
+    const r=requests[c.channel_id];
+    if(r&&channelMatches(c,r)&&!c.revoked_at&&c.expires_at>Date.now()){
+      if(recoveryEpoch!==autoRouteMutationEpoch)break;
+      try{await channelSaveGranted(c,r,recoveryEpoch);recoveryEpoch=autoRouteMutationEpoch;}catch{/* no DOM send */}
+    }
+  }
+  const state=await autoState(),tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0];
+  return {...scope,state,current:{url:autoCanonical(tab?.url),tabId:tab?.id},
+    requests:Object.values(requests).map(r=>({channelId:r.channelId,workspaceId:r.workspaceId,url:r.url,tabId:r.tabId,
+      pending:!scope.channels.some(c=>c.channel_id===r.channelId)}))};
+}
+async function channelCreateCurrent(msg){
+  const epoch=autoRouteMutationEpoch;
+  const tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0],url=autoCanonical(tab?.url);
+  if(!url||!Number.isSafeInteger(tab?.id)||url!==msg.url||tab.id!==msg.tabId)
+    throw Error("当前对话已变化，请重新打开连接向导");
+  const scope=await autoNotificationScope();
+  if(!scope.ok||scope.channelProtocol!==1)throw Error("本机服务尚不支持独立通知通道");
+  if(!scope.workspaceIds.includes(msg.workspaceId))throw Error("项目不在已批准范围内，不能自动增加权限");
+  if(scope.channels.some(c=>c.workspace_id===msg.workspaceId&&c.chat_url===url&&!c.revoked_at&&c.expires_at>Date.now()))
+    throw Error("此对话已连接该项目，请在连接管理中恢复或查看");
+  const requests=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{};
+  if(Object.values(requests).some(r=>r.workspaceId===msg.workspaceId&&r.url===url&&
+     !scope.channels.some(c=>c.channel_id===r.channelId)))
+    throw Error("此前创建结果待核实，请刷新连接状态；不要再次创建");
+  if(Object.keys(requests).length>=256)throw Error("本地授权记录达到上限，请在诊断中处理；不会丢弃旧记录");
+  const random=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,"0")).join("");
+  const r={channelId:"ch_"+random(),workspaceId:msg.workspaceId,nonce:random(),url,tabId:tab.id,
+    createdAt:Date.now(),label:String(msg.label||"当前对话").trim().slice(0,80)};
+  requests[r.channelId]=r;
+  if(epoch!==autoRouteMutationEpoch)throw Error("连接授权已变化，请重新确认");
+  await chrome.storage.local.set({coachChannelRequests:requests});
+  let result;
+  try{result=await channelApi("/browser-notification/channels/create",r);}
+  catch(error){
+    if(error.httpStatus>=400&&error.httpStatus<500){
+      const pending=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{};
+      delete pending[r.channelId];await chrome.storage.local.set({coachChannelRequests:pending});
+    }
+    throw error;
+  }
+  await channelSaveGranted(result.channel,r,epoch);
+  void autoPump();
+  return {ok:true,channelId:r.channelId};
+}
+async function channelRevoke(channelId){
+  if(!/^ch_[a-f0-9]{32}$/.test(String(channelId)))throw Error("通道编号无效");
+  const scope=await autoNotificationScope(),c=scope.channels?.find(c=>c.channel_id===channelId);
+  if(!c)throw Error("未找到已授权通道");
+  autoRouteMutationEpoch++;
+  const routes=await autoTarget();
+  if(routes[channelId]){routes[channelId].enabled=false;await chrome.storage.local.set({[AUTO_SESSION]:routes});}
+  const result=await channelApi("/browser-notification/channels/revoke",{channelId,nonce:c.nonce,consentRevision:c.consent_revision});
+  delete routes[channelId];await chrome.storage.local.set({[AUTO_SESSION]:routes});
+  return result;
+}
+async function channelRetryCreate(channelId){
+  const epoch=autoRouteMutationEpoch;
+  const requests=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{},r=requests[channelId];
+  if(!/^ch_[a-f0-9]{32}$/.test(String(channelId))||!r)throw Error("未找到原始创建请求");
+  const tab=await chrome.tabs.get(r.tabId).catch(()=>null);
+  if(autoCanonical(tab?.url)!==r.url)throw Error("原标签页已变化；请保留待核实记录，不会改投其他对话");
+  // Exact immutable request only. A server-side replay cannot renew consent.
+  let result;
+  try{result=await channelApi("/browser-notification/channels/create",r);}
+  catch(error){
+    if(error.httpStatus>=400&&error.httpStatus<500){
+      const pending=(await chrome.storage.local.get("coachChannelRequests")).coachChannelRequests||{};
+      delete pending[channelId];await chrome.storage.local.set({coachChannelRequests:pending});
+    }
+    throw error;
+  }
+  await channelSaveGranted(result.channel,r,epoch);
+  return {ok:true,channelId};
+}
+async function channelRestore(channelId){
+  if(!/^ch_[a-f0-9]{32}$/.test(String(channelId)))throw Error("通道编号无效");
+  const scope=await autoNotificationScope(),c=scope.channels?.find(c=>c.channel_id===channelId);
+  const tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0];
+  if(!c||c.revoked_at||c.expires_at<=Date.now()||autoCanonical(tab?.url)!==c.chat_url||!Number.isSafeInteger(tab?.id))
+    throw Error("请在原授权对话中恢复。过期或撤销的通道不能恢复，请新建授权");
+  autoRouteMutationEpoch++;
+  const epoch=autoRouteMutationEpoch;
+  const result=await channelApi("/browser-notification/channels/restore-tab",{
+    channelId,nonce:c.nonce,consentRevision:c.consent_revision,url:c.chat_url,tabId:tab.id,expectedTabId:c.tab_id});
+  const restored=result.channel;
+  if(restored?.nonce!==c.nonce||restored?.expires_at!==c.expires_at||restored?.chat_url!==c.chat_url||
+    restored?.tab_id!==tab.id||restored?.channel_id!==channelId||restored?.consent_revision!==c.consent_revision)
+    throw Error("恢复响应不匹配，停止投递");
+  const routes=await autoTarget();
+  if(epoch!==autoRouteMutationEpoch)throw Error("恢复期间授权发生变化，请刷新");
+  delete routes[channelId];await chrome.storage.local.set({[AUTO_SESSION]:routes});
+  await channelSaveGranted(restored,{channelId,nonce:c.nonce,workspaceId:c.workspace_id,url:c.chat_url,tabId:tab.id},epoch);
+  return {ok:true};
 }
 // Exact multi-route one-click: the Sidecar mints an unguessable routeId and
 // the Web GPT conversation must claim it over MCP with its exact DSH session.
@@ -639,12 +779,21 @@ async function autoNotificationGrantCurrent(workspaceId,route) {
   if(!pair||!AUTO_TOKEN.test(pair.token))return false;
   const response=await fetch("http://127.0.0.1:"+pair.port+"/browser-notification/workspaces",{method:"GET",cache:"no-store",headers:{Authorization:"Bearer "+pair.token}}).catch(()=>null);
   if(!response?.ok)return false;
-  const body=await response.json().catch(()=>null),grant=body?.grants?.find(g=>g?.workspace_id===workspaceId);
+  const body=await response.json().catch(()=>null);
+  if(route.channelId){
+    const c=body?.channels?.find(c=>c.channel_id===route.channelId);
+    return !!c&&c.workspace_id===route.workspaceId&&c.chat_url===route.url&&c.tab_id===route.tabId&&
+      c.nonce===route.nonce&&c.consent_revision===route.consentRevision&&c.expires_at===route.expiresAt&&
+      c.expires_at>Date.now()&&!c.revoked_at&&c.source==="paired_chrome_extension"&&c.permission==="review_notification_only";
+  }
+  const grant=body?.grants?.find(g=>g?.workspace_id===workspaceId);
   return !!grant&&grant.chat_url===route.url&&grant.tab_id===route.tabId&&grant.nonce===route.nonce&&
     grant.consent_revision===route.consentRevision&&grant.expires_at===route.expiresAt&&grant.expires_at>Date.now()&&
     !grant.revoked_at&&grant.source==="paired_chrome_extension"&&grant.permission==="review_notification_only";
 }
 async function autoRestoreNotificationTab(workspaceId) {
+  if(/^ch_[a-f0-9]{32}$/.test(String(workspaceId)))
+    return {ok:false,error:"独立通道请使用新界面的“恢复原对话标签页”，不会通过旧版接口续期或改写授权"};
   if(typeof workspaceId!=="string"||!AUTO_ID.test(workspaceId))return {ok:false,error:"请指定授权工作区"};
   const routes=await autoTarget(),route=routes[workspaceId],tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0];
   if(!route||route.grantSource!=="paired_chrome_extension"||!Number.isSafeInteger(tab?.id)||autoCanonical(tab?.url)!==route.url)
@@ -740,6 +889,9 @@ function autoWithBindLock(fn){
   return turn;
 }
 async function autoUnbind(requestedWorkspaceId,requestedRouteId) {
+  if(/^ch_[a-f0-9]{32}$/.test(String(requestedWorkspaceId))){
+    await channelRevoke(requestedWorkspaceId);return {ok:true,state:await autoState()};
+  }
   if(requestedRouteId&&ROUTE_GATE){
     if(!ROUTE_GATE.ROUTE_ID.test(requestedRouteId))return {ok:false,error:"routeId 无效"};
     const multi=await autoMultiRoutes();
@@ -1036,7 +1188,7 @@ async function autoPump() {
     const uncertain=Object.entries(ledger).filter(([,r])=>r?.state==="needs_attention");
     const blockedFor=e=>uncertain.some(([k,r])=>
       r.deliveryWorkspaceId===autoDeliveryWorkspace(e) ||
-      k.startsWith(e.workspace_id+":") ||
+      (!r.deliveryWorkspaceId&&k.startsWith(e.workspace_id+":")) ||
       k==="unknown:"+e.operation_id+":"+e.event_id);
     const coolingFor=e=>Object.values(ledger).some(r=>r?.retryAfter>Date.now()&&
       r.deliveryWorkspaceId===autoDeliveryWorkspace(e));
@@ -1053,13 +1205,17 @@ async function autoPump() {
     const key=autoKey(candidate);
     const deliveryWorkspace=autoDeliveryWorkspace(candidate);
     const target=routes[deliveryWorkspace];
+    if(candidate.delivery_channel_id&&(target?.channelId!==candidate.delivery_channel_id||
+       target?.workspaceId!==candidate.delivery_workspace_id||target?.consentRevision!==candidate.delivery_consent_revision)){
+      code="channel_grant_mismatch";message="通知通道或授权版本不匹配，停止发送";return;
+    }
     if(candidate.delivery_workspace_id && target?.nonce!==candidate.delivery_nonce){
       code="route_grant_mismatch";message="投递事件不属于此浏览器认领，停止发送";return;
     }
     // Fail closed on corrupt, manually migrated or legacy duplicate routes,
     // not just on new binding attempts.
     if(target?.url && Object.entries(routes).some(([id,r])=>
-      id!==deliveryWorkspace && autoCanonical(r?.url)===autoCanonical(target.url))) {
+      id!==deliveryWorkspace && !target.channelId && !r?.channelId && autoCanonical(r?.url)===autoCanonical(target.url))) {
       code="route_conflict";message="多个工作区绑定了同一对话，已停止自动投递";return;
     }
     if(!target?.enabled || !autoCanonical(target.url) || !Number.isSafeInteger(target.tabId)) {
@@ -1188,7 +1344,24 @@ chrome.tabs.onRemoved.addListener(tabId=>{
   });
 });
 chrome.runtime.onMessage.addListener((msg,_sender,reply)=>{
+  if(msg?.type?.startsWith("COACH_CHANNEL_")&&(_sender.id!==chrome.runtime.id||
+    (_sender.url&&!_sender.url.startsWith("chrome-extension://"+chrome.runtime.id+"/")))){
+    reply({ok:false,error:"通道管理仅允许扩展页面调用"});return false;
+  }
   const tasks={
+    COACH_CHANNEL_SNAPSHOT:()=>autoWithBindLock(channelSnapshot),
+    COACH_CHANNEL_CREATE:()=>autoWithBindLock(()=>channelCreateCurrent(msg)),
+    COACH_CHANNEL_REVOKE:()=>autoWithBindLock(()=>channelRevoke(msg.channelId)),
+    COACH_CHANNEL_RESTORE:()=>autoWithBindLock(()=>channelRestore(msg.channelId)),
+    COACH_CHANNEL_RETRY_CREATE:()=>autoWithBindLock(()=>channelRetryCreate(msg.channelId)),
+    COACH_CHANNEL_TASKS:async()=>{
+      if(!/^ch_[a-f0-9]{32}$/.test(String(msg.channelId)))throw Error("通道编号无效");
+      const page=await channelApi("/browser-notification/channel-tasks?channelId="+msg.channelId),ledger=await autoLedger();
+      return {...page,rows:page.rows.map(row=>{
+        const record=ledger[autoKey({workspace_id:row.workspaceId,operation_id:row.operationId,event_id:row.eventId})];
+        return {...row,browserDelivery:record?.state||"unobserved"};
+      })};
+    },
     COACH_AUTO_STATUS:()=>autoState().then(state=>({ok:true,state})),
     COACH_AUTO_BIND:()=>autoWithBindLock(()=>autoBind(msg.workspaceId)),
     COACH_AUTO_BIND_CANCEL:()=>autoWithBindLock(autoCancelPendingForCurrentTab),

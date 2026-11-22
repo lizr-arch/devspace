@@ -5,6 +5,8 @@ import { notificationBacklog } from "./coach-notification-backlog.js";
 import { requirementProgress,requirementProjectNames } from './coach-requirements.js';
 import { COACH_DELIVERY_SQL, completionDeliveryType } from "./coach-review-events.js";
 import {DELIVERY_ROUTE_SQL,installDeliveryRouteValidator,deliveryRouteValid} from "./coach-delivery-route.js";
+import {initializeNotificationChannels,listNotificationChannels,createNotificationChannel,revokeNotificationChannel,restoreNotificationChannelTab,channelIdSchema} from "./coach-notification-channels.js";
+import {channelTasks} from "./coach-channel-tasks.js";
 import { createHash, timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync, lstatSync, chmodSync, mkdirSync, openSync, writeSync, closeSync, unlinkSync, renameSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -327,6 +329,7 @@ export class ManagedCoachSidecar {
           "consent_revision INTEGER NOT NULL,created_at TEXT NOT NULL,expires_at INTEGER NOT NULL,"+
           "revoked_at TEXT,source TEXT NOT NULL CHECK(source='paired_chrome_extension'),"+
            "permission TEXT NOT NULL CHECK(permission='review_notification_only'))");
+        initializeNotificationChannels(receiptDb);
         installDeliveryRouteValidator(database,receiptDb);
       }
       const token = input.pairingToken?Buffer.from(input.pairingToken,"base64url"):
@@ -403,10 +406,41 @@ export class ManagedCoachSidecar {
       if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
       res.setHeader("cache-control","no-store");
       const workspaceIds=this.scopeFor(entry);
-      const grants=entry.receiptDb?.prepare("SELECT workspace_id,chat_url,tab_id,nonce,consent_revision,expires_at,revoked_at,source,permission FROM browser_notification_grants ORDER BY workspace_id").all() ?? [];
+      const grants=entry.receiptDb?.prepare("SELECT workspace_id,chat_url,tab_id,nonce,consent_revision,expires_at,revoked_at,source,permission FROM browser_notification_grants WHERE workspace_id IN ("+workspaceIds.map(()=>"?").join(",")+") ORDER BY workspace_id").all(...workspaceIds) ?? [];
       let projectNames:Record<string,string>={};
       try{projectNames=requirementProjectNames(entry.database,workspaceIds);}catch{/* Optional unverified labels are omitted. */}
-      return send(res,200,{ok:true,workspaceIds,grants,projectNames},cors);
+      let projects:Array<{workspaceId:string;root:string;mode:string}>=[];
+      const workspacePath=join(dirname(entry.database.name),"devspace.sqlite");
+      if(this.nativeEventDatabasePath&&existsSync(workspacePath)&&!lstatSync(workspacePath).isSymbolicLink()&&realpathSync(workspacePath)===workspacePath){
+        let reader:Database.Database|undefined;
+        try{
+          reader=new Database(workspacePath,{readonly:true,fileMustExist:true});
+          projects=workspaceIds.flatMap(workspaceId=>{
+            const row=reader!.prepare("SELECT root,mode FROM workspace_sessions WHERE id=? AND lifecycle_state='active'").get(workspaceId) as {root:string;mode:string}|undefined;
+            return row?[{workspaceId,...row}]:[];
+          });
+        }catch{/* Unknown metadata never invents a directory or expands scope. */}finally{reader?.close();}
+      }
+      return send(res,200,{ok:true,workspaceIds,grants,projectNames,
+        projects,channels:entry.receiptDb?listNotificationChannels(entry.receiptDb,workspaceIds):[],channelProtocol:1},cors);
+    }
+    if(req.method==="POST"&&["/browser-notification/channels/create","/browser-notification/channels/revoke","/browser-notification/channels/restore-tab"].includes(req.url??"")){
+      if(!entry.pairedExtensionId||origin!==`chrome-extension://${entry.pairedExtensionId}`)
+        return send(res,403,{error:"channel mutation requires paired extension origin"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      if(!entry.receiptDb)return send(res,503,{error:"channel store unavailable"},cors);
+      void this.handleChannelMutation(entry,req,res,cors);return;
+    }
+    if(req.method==="GET"&&req.url?.startsWith("/browser-notification/channel-tasks?")){
+      if(!entry.pairedExtensionId)return send(res,403,{error:"paired extension required"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      const url=new URL(req.url,"http://127.0.0.1");
+      const channelId=url.searchParams.get("channelId");
+      if([...url.searchParams.keys()].join(",")!=="channelId"||!channelIdSchema.safeParse(channelId).success)
+        return send(res,400,{error:"exact channelId required"},cors);
+      res.setHeader("cache-control","no-store");
+      try{return send(res,200,channelTasks(entry.database,entry.receiptDb!,channelId!,this.scopeFor(entry)),cors);}
+      catch{return send(res,403,{error:"channel unavailable or evidence integrity failure"},cors);}
     }
     if(req.method==="POST" && (req.url==="/browser-notification/grant" || req.url==="/browser-notification/revoke")) {
       if(!entry.pairedExtensionId || origin!==`chrome-extension://${entry.pairedExtensionId}`)
@@ -615,7 +649,8 @@ export class ManagedCoachSidecar {
                 packet.operationId===row.operation_id && packet.workspaceId===row.workspace_id &&
                 /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(row.operation_id))
                notificationTestFields={notification_test:"DEVSPACE_NOTIFICATION_SMOKE_V1"};
-             if(packet.delivery)deliveryFields={delivery_workspace_id:packet.delivery.workspaceId,delivery_nonce:packet.delivery.nonce};
+              if(packet.delivery)deliveryFields={delivery_workspace_id:packet.delivery.workspaceId,delivery_nonce:packet.delivery.nonce,
+                ...(packet.delivery.channelId?{delivery_channel_id:packet.delivery.channelId,delivery_consent_revision:packet.delivery.consentRevision}:{})};
               if(packet.source==="opencode")deliveryFields={...deliveryFields,source:"opencode",native_session_id:packet.sessionId,
                 native_send_tool:packet.sendTool??"opencode_test_session_send",evidence_sha256:evidence.evidence_sha256};
           }
@@ -694,6 +729,23 @@ export class ManagedCoachSidecar {
       if(!changed.changes)return send(res,409,{error:"notification grant unavailable or already revoked"},cors);
       return send(res,200,{ok:true,revoked:true,workspaceId:data.workspaceId,nonce:data.nonce},cors);
     } catch {if(!res.headersSent)send(res,400,{error:"invalid notification grant"},cors);}
+  }
+
+  private async handleChannelMutation(entry:Entry,req:IncomingMessage,res:ServerResponse,cors:Record<string,string>){
+    try{
+      if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"invalid content type"},cors);
+      let raw="",length=0;
+      for await(const part of req){length+=Buffer.byteLength(part);if(length>2048)return send(res,413,{error:"channel request too large"},cors);raw+=part.toString("utf8");}
+      const data=JSON.parse(raw),scopes=this.scopeFor(entry);
+      const result=req.url!.endsWith("/create")?{channel:createNotificationChannel(entry.receiptDb!,data,scopes)}:
+        req.url!.endsWith("/restore-tab")?{channel:restoreNotificationChannelTab(entry.receiptDb!,data,scopes)}:
+        revokeNotificationChannel(entry.receiptDb!,data,scopes);
+      res.setHeader("cache-control","no-store");return send(res,200,{ok:true,...result},cors);
+    }catch(error){
+      const code=error instanceof Error?error.message:"CHANNEL_REQUEST_INVALID";
+      const known=/^CHANNEL_[A-Z_]+$/.test(code)?code:"CHANNEL_REQUEST_INVALID";
+      return send(res,known==="CHANNEL_SCOPE_FORBIDDEN"?403:known.includes("CONFLICT")||known==="CHANNEL_ALREADY_CONNECTED"?409:400,{error:known},cors);
+    }
   }
 
   // ---------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { safeReportOutcome, type ReportOutcome } from "./coach-result-contract.js";
-import {deliveryRouteValid,installDeliveryRouteValidator,notificationDelivery,type CoachDelivery} from "./coach-delivery-route.js";
+import {deliveryRouteValid,installDeliveryRouteValidator,notificationDelivery,notificationChannels,type CoachDelivery} from "./coach-delivery-route.js";
 import {initializeManagedOpenCodeSessions,readManagedOpenCodeSession,managedOpenCodeSessionById,managedOpenCodeSessionByTask,beginManagedOpenCodeSession,acceptManagedOpenCodeSession,markManagedOpenCodeSessionUncertain,type ManagedOpenCodeBinding} from "./opencode-managed-sessions.js";
 import type {TaskReference} from "./coach-task-contract.js";
 import {initializeOpenCodeTasks,beginOpenCodeTask,readOpenCodeTask,acceptOpenCodeTask,finishOpenCodeTask,markOpenCodeTaskRunning,markOpenCodeTaskUncertain,type OpenCodeTaskBinding} from './opencode-task-progress.js';
@@ -237,7 +237,8 @@ export class CoachReviewEventStore {
   getManagedOpenCodeSession(workspaceId:string,operationId:string){return readManagedOpenCodeSession(this.db,workspaceId,operationId);}
   managedOpenCodeSessionByTask(workspaceId:string,task:TaskReference){return managedOpenCodeSessionByTask(this.db,workspaceId,task);}
   markManagedOpenCodeSessionUncertain(workspaceId:string,operationId:string){return markManagedOpenCodeSessionUncertain(this.db,workspaceId,operationId);}
-  notificationDelivery(workspaceId:string){return notificationDelivery(this.db,workspaceId);}
+  notificationDelivery(workspaceId:string,channelId?:string){return notificationDelivery(this.db,workspaceId,channelId);}
+  notificationChannels(workspaceId:string){return notificationChannels(this.db,workspaceId);}
   managedOpenCodeSessionById(workspaceId:string,sessionId:string){return managedOpenCodeSessionById(this.db,workspaceId,sessionId);}
   beginManagedOpenCodeSession(binding:ManagedOpenCodeBinding){return beginManagedOpenCodeSession(this.db,binding);}
   acceptManagedOpenCodeSession(workspaceId:string,operationId:string,sessionId:string,ready=false){return acceptManagedOpenCodeSession(this.db,workspaceId,operationId,sessionId,ready);}
