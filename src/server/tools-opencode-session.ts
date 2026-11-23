@@ -164,7 +164,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
     title:managed?"Observe the bound OpenCode task Session":"Observe the pinned OpenCode session",
     description:"Read-only observation of the explicitly authorized OpenCode Session. Reports native Session status/messages and, optionally, the exact Operation Registry record. It never sends, interrupts, or changes Session state.",
     inputSchema:{workspaceId:id,sessionId:id,operationId:id.optional()},
-    outputSchema:resultOutputSchema({observation:z.unknown(),operation:z.unknown().optional()}),
+     outputSchema:resultOutputSchema({observation:z.unknown(),operation:z.unknown().optional(),settlement:z.unknown().optional()}),
     _meta:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
   },async({workspaceId,sessionId,operationId})=>{
     const binding=await target(workspaceId,sessionId);
@@ -186,8 +186,23 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
       :operation?.status==="running"&&observation.freshnessMs>60_000
         ?"RUNNING_REGISTRY_WITH_STALE_NATIVE_ACTIVITY"
         :operation?.status==="running"?"RUNNING_REGISTRY_WITH_RECENT_NATIVE_ACTIVITY":operation?"REGISTRY_TERMINAL_OR_UNKNOWN":"NOT_REQUESTED_OR_NOT_AUTHORIZED";
-    const text=`Authorized OpenCode Session ${sessionId}: native status=${observation.status}; last activity=${observation.lastActivityAt===null?"unknown":new Date(observation.lastActivityAt).toISOString()}; persisted operation phase=${operation?.phase??"not requested"}; read-only assessment=${operationAssessment}.`;
-    return {content:[textBlock(text)],_meta:{tool:observeTool},structuredContent:{result:text,observation,...(operation?{operation,persistedPhase:operation.phase,operationAssessment}:{})}};
+     let settlement;
+     const accepted=operation?.accepted as {userMessageId?:string}|undefined;
+     if(operation?.status==="running"&&accepted?.userMessageId){
+       try{
+         const turn=await adapter.inspectTurn(accepted.userMessageId);
+         const native=ctx.coachReviewEvents.getOpenCodeTask(workspaceId,operationId!);
+         settlement={nativeTurn:turn.status,taskState:native?.state??null,eventId:native?.event_id??null,
+           assessment:turn.status==="completed"&&!native?.event_id?"NATIVE_COMPLETED_EVIDENCE_NOT_FROZEN":
+             turn.status==="ambiguous"?"TURN_ASSOCIATION_AMBIGUOUS_DO_NOT_RESEND":"AWAITING_SETTLEMENT",
+           ...(turn.status==="completed"?{assistantMessageId:turn.assistant.id}:{}),
+           readOnly:true};
+       }catch(error){
+         settlement={assessment:"NATIVE_INSPECTION_FAILED",code:settlementErrorCode(error),readOnly:true};
+       }
+     }
+     const text=`Authorized OpenCode Session ${sessionId}: native status=${observation.status}; last activity=${observation.lastActivityAt===null?"unknown":new Date(observation.lastActivityAt).toISOString()}; persisted operation phase=${operation?.phase??"not requested"}; read-only assessment=${operationAssessment}.${settlement?` Settlement: ${settlement.assessment}.`:""}`;
+     return {content:[textBlock(text)],_meta:{tool:observeTool},structuredContent:{result:text,observation,...(operation?{operation,persistedPhase:operation.phase,operationAssessment}:{}),...(settlement?{settlement}:{})}};
   });
 
   if(ctx.config.readOnly)return;
@@ -221,7 +236,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
              // Reconcile the crash gap between the durable Registry receipt and
              // the task journal without requiring a service restart or new POST.
              if(task)ctx.coachReviewEvents.acceptOpenCodeTask(workspaceId,operationId,accepted.userMessageId);
-             void settleOnce(ctx,adapter,operationId,sessionId,accepted.userMessageId,accepted.model??identity.model,settlingOperations,()=>ctx.opencodeRecoveryAbort.signal.aborted);
+              void settleOnce(ctx,adapter,operationId,sessionId,accepted.userMessageId,accepted.model??identity.model,settlingOperations,()=>ctx.opencodeRecoveryAbort.signal.aborted,Date.now());
               return acceptedOutput(sessionId,{id:accepted.userMessageId},accepted.model??identity.model,observeTool);
            }
          throw new Error("OPENCODE_OPERATION_UNCERTAIN_DO_NOT_RESEND");
@@ -304,6 +319,7 @@ export function startOpenCodeSessionRecovery(ctx:ServerContext):()=>void{
   const baseUrl=process.env.DEVSPACE_OPENCODE_TEST_BASE_URL??"http://127.0.0.1:49374";
   if((!sessionId||!configuredDirectory)&&!managedOpenCodeEnabled())return()=>{};
   let stopped=ctx.opencodeRecoveryAbort.signal.aborted;
+  const recoveryStartedAt=Date.now();
   const recovery=(async()=>{
      const canonicalConfigured=configuredDirectory?await realpath(configuredDirectory).catch(()=>undefined):undefined;
     const records=["opencode_test_session_send",...(managedOpenCodeEnabled()?["opencode_task_send"]:[])].flatMap(tool=>ctx.operations.findOperationsByTool(tool));
@@ -325,7 +341,7 @@ export function startOpenCodeSessionRecovery(ctx:ServerContext):()=>void{
         if(identity.id!==accepted.sessionId)continue;
         if(ctx.coachReviewEvents.getOpenCodeTask(record.workspaceId,record.operationId))
           ctx.coachReviewEvents.acceptOpenCodeTask(record.workspaceId,record.operationId,accepted.userMessageId);
-        void settleOnce(ctx,adapter,record.operationId,accepted.sessionId,accepted.userMessageId,accepted.model,ctx.opencodeSettlingOperations,()=>stopped||ctx.opencodeRecoveryAbort.signal.aborted);
+         void settleOnce(ctx,adapter,record.operationId,accepted.sessionId,accepted.userMessageId,accepted.model,ctx.opencodeSettlingOperations,()=>stopped||ctx.opencodeRecoveryAbort.signal.aborted,recoveryStartedAt);
       }catch{/* One malformed/stale workspace must not prevent recovery of other exact acceptances. */}
     }
   })().catch(()=>{/* Keep unverified receipts uncertain; do not retry delivery. */});
@@ -338,16 +354,17 @@ function acceptedOutput(sessionId:string,accepted:{id:string},model:unknown,obse
   return {content:[textBlock(result)],structuredContent:{result,sessionId,userMessageId:accepted.id,model,receipt:"ACCEPTED" as const}};
 }
 
-async function settleOnce(ctx:ServerContext,adapter:OpenCodeSessionAdapter,operationId:string,sessionId:string,userMessageId:string,model:unknown,settling:Set<string>,isStopped=()=>false):Promise<void>{
+async function settleOnce(ctx:ServerContext,adapter:OpenCodeSessionAdapter,operationId:string,sessionId:string,userMessageId:string,model:unknown,settling:Set<string>,isStopped=()=>false,captureNotBefore?:number):Promise<void>{
   if(settling.has(operationId))return;
   settling.add(operationId);
-  try{await settleAccepted(ctx,adapter,operationId,sessionId,userMessageId,model,isStopped);}
+  try{await settleAccepted(ctx,adapter,operationId,sessionId,userMessageId,model,isStopped,captureNotBefore);}
   catch{/* Corrupt durable state must fail closed, not reject an unawaited worker and crash the service. */}
   finally{settling.delete(operationId);}
 }
 
-async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,operationId:string,sessionId:string,userMessageId:string,model:unknown,isStopped=()=>false):Promise<void>{
+async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,operationId:string,sessionId:string,userMessageId:string,model:unknown,isStopped=()=>false,captureNotBefore?:number):Promise<void>{
   const deadline=Date.now()+30*60_000;
+  let lastErrorCode:string|undefined;
   while(Date.now()<deadline&&!isStopped()){
     try{
       const inspection=await adapter.inspectTurn(userMessageId);
@@ -385,8 +402,17 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
               throw new Error('OPENCODE_TASK_FROZEN_EVIDENCE_MISMATCH');
             reviewEvidence=ctx.coachReviewEvents.recordOpenCodeCompletion(workspaceId!,operationId,userMessageId,frozen);
             assistant=frozen.assistant as Record<string,unknown>;
-          }else{
-          const before=await captureCodexFingerprint(workspace.root);
+           }else{
+           // A fresh/restarted observer cannot reconstruct a worktree snapshot
+           // from before it started. Preserve uncertainty instead of silently
+           // attributing today's filesystem to an old native completion.
+           const completedAt=(assistant.time as {completed?:number}|undefined)?.completed;
+           if(captureNotBefore!==undefined&&(typeof completedAt!=="number"||!Number.isFinite(completedAt)||completedAt<captureNotBefore)){
+             ctx.coachReviewEvents.markOpenCodeTaskUncertain(workspaceId!,operationId);
+             console.error("OpenCode settlement pending",operationId,"OPENCODE_TASK_RECOVERY_REQUIRES_EVIDENCE_RECONCILIATION");
+             return;
+           }
+           const before=await captureCodexFingerprint(workspace.root);
          const report=checkReport(workspace.root,native.binding.task,operationId,native.binding.stageId);
           const fingerprint=await captureCodexFingerprint(workspace.root);
           if(isStopped())return;
@@ -404,8 +430,13 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
        const result={content:[textBlock(`OpenCode turn completed in authorized Session ${sessionId}; completion is not review approval.`)],structuredContent:{result:"OpenCode test Session turn",sessionId,userMessageId,assistantMessageId:String(assistant.id),model,assistant,receipt:"COMPLETED",...(reviewEvidence?{reviewEvidence}:{})}};
       ctx.operations.recordTurnSuccess(operationId,userMessageId,result);
       return;
-     }catch{
-       if(isStopped())return;
+      }catch(error){
+        if(isStopped())return;
+        // Report only a bounded machine code, never raw CLI output (may contain
+        // prompts or credentials). Keep the original accepted operation intact.
+        const code=settlementErrorCode(error);
+        if(code!==lastErrorCode)console.error("OpenCode settlement pending",operationId,code);
+        lastErrorCode=code;
        const record=ctx.operations.getOperation(operationId);
        if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId);
       // A temporary API/network failure is not a terminal turn result. Keep
@@ -417,4 +448,9 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
   if(isStopped())return;
   const record=ctx.operations.getOperation(operationId);
   if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId);
+  console.error("OpenCode settlement pending",operationId,"OPENCODE_SETTLEMENT_WINDOW_EXPIRED_DO_NOT_RESEND");
+}
+
+function settlementErrorCode(error:unknown):string{
+  return error instanceof Error?error.message.match(/^OPENCODE_[A-Z0-9_]+/)?.[0]??"OPENCODE_SETTLEMENT_ERROR":"OPENCODE_SETTLEMENT_ERROR";
 }

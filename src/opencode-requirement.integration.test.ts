@@ -48,6 +48,7 @@ events.recordOpenCodeCompletion=(...args:Parameters<typeof realCompletion>)=>{
  return realCompletion(...args);
 };
 let mode:'pending'|'running'|'completed'|'ambiguous'='pending',posts=0,lastPrompt='';
+let completedAt=3;
 let selectedAgent:string|undefined='build',selectedModel:typeof model|undefined=model;
 const nativeAdapter=await OpenCodeSessionAdapter.authorize({baseUrl:'http://127.0.0.1:49374',directory:workspace,sessionId,
  request:async(method,path,_directory,data)=>{
@@ -56,7 +57,7 @@ const nativeAdapter=await OpenCodeSessionAdapter.authorize({baseUrl:'http://127.
   if(path===`/api/session/${sessionId}`)return {status:200,body:{id:sessionId,location:{directory:workspace},agent:selectedAgent,model:selectedModel}};
   if(path.includes('/message'))return {status:200,body:[{id:'u'+posts,type:'user',time:{created:1}},
    ...(mode==='pending'?[]:mode==='ambiguous'?[{id:'later-user',type:'user',time:{created:2}}]:
-     [{id:'a'+posts,type:'assistant',model,time:{created:2,...(mode==='completed'?{completed:3}:{})},...(mode==='completed'?{finish:'stop'}:{}),content:[{type:'text',text:'Fixture reply, not a verified test'}]}]) ]};
+     [{id:'a'+posts,type:'assistant',model,time:{created:2,...(mode==='completed'?{completed:completedAt}:{})},...(mode==='completed'?{finish:'stop'}:{}),content:[{type:'text',text:'Fixture reply, not a verified test'}]}]) ]};
   throw Error('unexpected '+method+' '+path);
  }});
 const originalAuthorize=OpenCodeSessionAdapter.authorize;
@@ -112,7 +113,7 @@ try{
  mode='running';await until(()=>current().state==='RUNNING');
  const output='fixture independent command exited 0\n';writeFileSync(join(workspace,'test-output.txt'),output);
  writeFileSync(join(workspace,`.devspace/coach/tasks/${task.taskId}/results/native-one.json`),JSON.stringify({schema:'DEVSPACE_CODEX_REPORT_V1',task_id:task.taskId,task_sha256:task.sha256,operation_id:'native-one',stage_id:'opencode',status:'READY_FOR_REVIEW',summary:'Fixture output',changes:['fixture'],test_results:[{command:'fixture test',exit_code:0,evidence_path:'test-output.txt',evidence_sha256:createHash('sha256').update(output).digest('hex')}],remaining:[],issues:[],next_action:'Independent review',evidence_paths:['test-output.txt']}));
- mode='completed';await until(()=>operations.getOperation('native-one')?.status==='succeeded');
+ completedAt=Date.now()+1;mode='completed';await until(()=>operations.getOperation('native-one')?.status==='succeeded');
  assert.equal(frozenReconciliations,1);unlinkSync(join(workspace,'later-edit.txt'));
  assert.equal(committedNotifications,1,'listeners must see the outer committed native journal, never an uncommitted nested transaction');
  assert.equal(current().state,'AWAITING_REVIEW');assert.equal(current().tasks[0].source,'opencode');
@@ -148,7 +149,8 @@ try{
  assert.equal(current().state,'UNKNOWN');assert.equal(operations.getOperation('native-two')?.status,'running');
  assert.equal((await send('native-three')).isError,true);assert.equal(posts,2);
  // Recovery must use the same native acceptance and never POST a replacement.
- mode='completed';const stop=startOpenCodeSessionRecovery(ctx);
+ mode='pending';const stop=startOpenCodeSessionRecovery(ctx);
+ await until(()=>ctx.opencodeSettlingOperations.size>0);completedAt=Date.now()+1;mode='completed';
  await until(()=>operations.getOperation('native-two')?.status==='succeeded');stop();assert.equal(posts,2);
  assert.equal(current().state,'AWAITING_REVIEW');
   const second=events.getOpenCodeTask(ws,'native-two')!,secondPacket=events.getEvidenceByEvent(ws,second.event_id) as any;

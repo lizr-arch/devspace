@@ -28,7 +28,8 @@ events.recordBrowserRouteClaim(delivery.workspaceId,'2'.repeat(32),'https://chat
 const saved={...process.env},originalAuthorize=OpenCodeSessionAdapter.authorize,originalCreate=OpenCodeSessionAdapter.createTaskSession;
 process.env.DEVSPACE_OPENCODE_TASK_SESSIONS='true';
 process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY=join(root,'missing-legacy-directory');
-let creates=0,posts=0,reads=0,completed=false,lostReply=false,selection=model;
+ let creates=0,posts=0,reads=0,completed=false,lostReply=false,selection=model,paginatedReads=0;
+ let completedAt=121;
 let releaseCreate:()=>void=()=>{};
 const createBarrier=new Promise<void>(resolve=>{releaseCreate=resolve;});
 let holdFirstCreate=true,changeAfterIdle=false;
@@ -36,7 +37,16 @@ const adapter=await originalAuthorize({baseUrl:'http://127.0.0.1:49374',director
  if(path.endsWith('/prompt')){posts++;return {status:200,body:{id:'u'+posts}};}
  if(path==='/api/session/active'){if(changeAfterIdle)selection={...model,id:'changed-after-idle'};return {status:200,body:{}};}
  if(path===`/api/session/${sessionId}`){reads++;return {status:200,body:{id:sessionId,location:{directory:workspace},agent:'build',model:selection}};}
- if(path.includes('/message'))return {status:200,body:posts?[{id:'u'+posts,type:'user',time:{created:1}},...(completed?[{id:'a'+posts,type:'assistant',model,time:{created:2,completed:3},finish:'stop',content:[{type:'text',text:'fixture'}]}]:[])]:[]};
+ if(path.includes('/message')){
+   const query=new URL('http://localhost'+path).searchParams;
+   const transcript=posts?[{id:'u'+posts,type:'user',time:{created:1}},
+     ...(completed?[...Array.from({length:110},(_,i)=>({id:`step_${posts}_${i}`,type:'assistant',model,time:{created:i+2,completed:i+3},finish:'tool-calls'})),
+       {id:'a'+posts,type:'assistant',model,time:{created:120,completed:completedAt},finish:'stop',content:[{type:'text',text:'fixture'}]}]:[])]:[];
+   if(query.get('order')==='desc')return {status:200,body:{data:transcript.slice(-50).reverse(),cursor:{next:null,previous:null}}};
+   const offset=Number(query.get('cursor')??0);if(offset)paginatedReads++;
+   return {status:200,body:{data:transcript.slice(offset,offset+50),cursor:{previous:null,next:
+     offset+50<transcript.length?String(offset+50):null}}};
+ }
  throw Error('unexpected '+method+' '+path);
 }});
 OpenCodeSessionAdapter.authorize=async()=>adapter;
@@ -119,12 +129,34 @@ try{
  assert.equal((await send('send-one')).isError??false,false);assert.equal(posts,1);
  assert.equal((await send('overlap')).isError,true);
  ctx.opencodeRecoveryAbort.abort();await until(()=>ctx.opencodeSettlingOperations.size===0);
- ctx.opencodeRecoveryAbort=new AbortController();completed=true;
- const stop=startOpenCodeSessionRecovery(ctx);await until(()=>operations.getOperation('send-one')?.status==='succeeded');stop();
- assert.equal(posts,1,'recovery with stale legacy directory must not resend');
- const packet=events.getEvidence(ws,'send-one') as any;
+  ctx.opencodeRecoveryAbort=new AbortController();completed=true;
+  const terminalObservation=await client.callTool({name:'opencode_task_session_observe',arguments:{workspaceId:ws,sessionId,operationId:'send-one'}});
+  assert.equal((terminalObservation.structuredContent as any).settlement.assessment,'NATIVE_COMPLETED_EVIDENCE_NOT_FROZEN');
+  assert.equal(operations.getOperation('send-one')?.status,'running','read-only diagnosis cannot settle or send');
+  assert.equal(events.getOpenCodeTask(ws,'send-one')!.event_id,null);
+  const markUncertain=events.markOpenCodeTaskUncertain.bind(events);let held=0;
+  events.markOpenCodeTaskUncertain=(...args:Parameters<typeof markUncertain>)=>{held++;return markUncertain(...args);};
+  const stopHeld=startOpenCodeSessionRecovery(ctx);await until(()=>held>0);stopHeld();
+  await until(()=>ctx.opencodeSettlingOperations.size===0);
+  assert.equal(events.getOpenCodeTask(ws,'send-one')!.event_id,null,'historical completion without frozen evidence must not recapture the present worktree');
+  assert.equal(operations.getOperation('send-one')?.status,'running');
+  assert.equal(posts,1);
+  completed=false;
+  const stop=startOpenCodeSessionRecovery(ctx);
+  await until(()=>ctx.opencodeSettlingOperations.size>0);
+  completedAt=Date.now()+1;completed=true;
+  await until(()=>operations.getOperation('send-one')?.status==='succeeded');stop();
+  assert.equal(posts,1,'recovery with stale legacy directory must not resend');
+  assert(paginatedReads>=2,'restart recovery must read beyond 50 messages before settling');
+  const packet=events.getEvidence(ws,'send-one') as any;
  assert.equal(packet.sendTool,'opencode_task_send');assert.deepEqual(packet.delivery,delivery);
- const native=events.getOpenCodeTask(ws,'send-one')!;
+  const native=events.getOpenCodeTask(ws,'send-one')!;
+  assert.equal(native.state,'COMPLETED');
+  const frozenEventId=native.event_id;
+  assert.equal((await send('send-one')).isError??false,false);
+  assert.equal(posts,1,'terminal replay returns cached result, never sends again');
+  assert.equal(events.getOpenCodeTask(ws,'send-one')!.event_id,frozenEventId);
+  assert.deepEqual(events.getEvidence(ws,'send-one'),packet,'recovery/replay never replace immutable evidence');
  const review={workspaceId:ws,workspaceRoot:workspace,operationId:'send-one',eventId:native.event_id!,evidenceSha256:packet.evidenceSha256,decision:'REWORK' as const};
  // Fixture-only receiving turn; this must never be used as live wakeup proof.
  events.recordWebGptTurnAck(review);

@@ -57,6 +57,58 @@ try{
   assert.equal((await adapter.inspectTurn("u1")).status,"ambiguous","later user before a reply must not be attributed to earlier turn");
   messageFixture=[{id:"u1",type:"user",time:{created:1}},{id:"a1",type:"assistant",time:{created:2},finish:"stop"}];
   assert.equal((await adapter.inspectTurn("u1")).status,"pending","terminal marker without completed timestamp is not settled");
+  const transcript=[
+    {id:"paged_user",type:"user",time:{created:1}},
+    ...Array.from({length:118},(_,i)=>({id:`step_${i}`,type:"assistant",time:{created:i+2,completed:i+3},finish:"tool-calls"})),
+    {id:"paged_final",type:"assistant",time:{created:121,completed:122},finish:"stop"},
+    {id:"later_user",type:"user",time:{created:123}},
+    {id:"later_final",type:"assistant",time:{created:124,completed:125},finish:"stop"},
+  ];
+  const pageCalls:string[]=[];
+  let pagingFault:"none"|"repeat"|"http"|"overlap"="none";
+  const paged=await OpenCodeSessionAdapter.authorize({
+    baseUrl:"http://127.0.0.1:49374",directory:root,sessionId,
+    request:async(_method,path)=>{
+      if(path===`/api/session/${sessionId}`)return{status:200,body:{id:sessionId,location:{directory:canonicalRoot}}};
+      pageCalls.push(path);
+      const query=new URL("http://localhost"+path).searchParams;
+      const cursor=query.get("cursor");
+      assert.equal(query.get("limit"),"50");
+      assert.equal(query.get("order"),cursor?null:"asc","opaque cursor must not be combined with order");
+      const offset=cursor===null?0:cursor==="opaque +/page2"?50:100;
+      if(pagingFault==="http"&&offset===50)return{status:503,body:{}};
+      const data=transcript.slice(offset,offset+50);
+      if(pagingFault==="overlap"&&offset===50)data.unshift(transcript[49]);
+      return{status:200,body:{data,cursor:{previous:null,next:
+        offset===0?"opaque +/page2":pagingFault==="repeat"?"opaque +/page2":offset===50?"opaque/page3":null}}};
+    },
+  });
+  const completed=await paged.inspectTurn("paged_user");
+  assert.equal(completed.status,"completed");
+  if(completed.status==="completed")assert.equal(completed.assistant.id,"paged_final","do not take the later turn's final reply");
+  assert.equal(pageCalls.length,3,"completion beyond the default 50 messages requires all pages");
+  assert.equal((await paged.waitForTurn("paged_user",100)).id,"paged_final");
+  pagingFault="repeat";
+  await assert.rejects(paged.inspectTurn("paged_user"),/CURSOR_INVALID/);
+  pagingFault="http";
+  await assert.rejects(paged.inspectTurn("paged_user"),/MESSAGES_HTTP_503/,"partial history must never become completion evidence");
+  pagingFault="overlap";
+  await assert.rejects(paged.inspectTurn("paged_user"),/PAGINATION_OVERLAP/);
+  let runawayPages=0;
+  const runaway=await OpenCodeSessionAdapter.authorize({
+    baseUrl:"http://127.0.0.1:49374",directory:root,sessionId,
+    request:async(_method,path)=>{
+      if(path===`/api/session/${sessionId}`)return{status:200,body:{id:sessionId,location:{directory:canonicalRoot}}};
+      runawayPages++;
+      return{status:200,body:{data:[{id:`runaway_${runawayPages}`,type:"assistant",time:{created:runawayPages}}],
+        cursor:{next:`cursor_${runawayPages}`,previous:null}}};
+    },
+  });
+  await assert.rejects(runaway.inspectTurn("paged_user"),/PAGINATION_LIMIT/);
+  assert.equal(runawayPages,200,"a broken server cannot cause unbounded pagination");
+  await assert.rejects(adapter.waitForTurn("u1",100),/OUTCOME_UNCERTAIN_TIMEOUT/);
+  messageFixture=[{id:"u1",type:"user",time:{created:1}},{id:"u2",type:"user",time:{created:2}},{id:"a2",type:"assistant",time:{created:3,completed:4},finish:"stop"}];
+  await assert.rejects(adapter.waitForTurn("u1",100),/ASSOCIATION_AMBIGUOUS/);
   messageFixture=undefined;
   const beforeObservationPosts=calls.filter(call=>call.method==="POST").length;
   const observation=await adapter.observe();

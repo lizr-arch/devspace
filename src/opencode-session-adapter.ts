@@ -113,11 +113,33 @@ export class OpenCodeSessionAdapter {
 
   async messages():Promise<unknown[]>{
     await this.readSession();
-    const response=await this.requestImpl("GET",`/api/session/${encodeURIComponent(this.options.sessionId)}/message`,this.directory);
-    if(response.status!==200)throw new Error(`OPENCODE_MESSAGES_HTTP_${response.status}`);
-    const data=unwrapData<unknown[]>(response.body);
-    if(!Array.isArray(data))throw new Error("OPENCODE_MESSAGES_INVALID");
-    return data;
+    const base=`/api/session/${encodeURIComponent(this.options.sessionId)}/message`;
+    const messages:unknown[]=[];
+    const seenCursors=new Set<string>(),seenIds=new Set<string>();
+    let cursor:string|undefined;
+    // The native default is a bounded newest-first page, not a transcript.
+    // Preserve the opaque response cursor; never construct one from message IDs.
+    for(let page=0;page<200;page++){
+      const query=cursor?`limit=50&cursor=${encodeURIComponent(cursor)}`:"limit=50&order=asc";
+      const response=await this.requestImpl("GET",`${base}?${query}`,this.directory);
+      if(response.status!==200)throw new Error(`OPENCODE_MESSAGES_HTTP_${response.status}`);
+      const data=unwrapData<unknown[]>(response.body);
+      if(!Array.isArray(data))throw new Error("OPENCODE_MESSAGES_INVALID");
+      for(const message of data){
+        if(!isRecord(message)||typeof message.id!=="string"||seenIds.has(message.id))
+          throw new Error("OPENCODE_MESSAGES_PAGINATION_OVERLAP_OR_INVALID");
+        seenIds.add(message.id);messages.push(message);
+      }
+      const paging=isRecord(response.body)?response.body.cursor:undefined;
+      if(paging!==undefined&&(!isRecord(paging)||!("next" in paging)))
+        throw new Error("OPENCODE_MESSAGES_CURSOR_INVALID");
+      const next=paging?.next;
+      if(next===undefined||next===null)return messages;
+      if(typeof next!=="string"||!next||seenCursors.has(next)||!data.length)
+        throw new Error("OPENCODE_MESSAGES_CURSOR_INVALID");
+      seenCursors.add(next);cursor=next;
+    }
+    throw new Error("OPENCODE_MESSAGES_PAGINATION_LIMIT");
   }
 
   /** Correlate a completed turn by its exact accepted user message and sequence boundary. */
@@ -183,21 +205,10 @@ export class OpenCodeSessionAdapter {
   async waitForTurn(userMessageId:string,timeoutMs=180_000):Promise<Record<string,unknown>>{
     const deadline=Date.now()+timeoutMs;
     while(Date.now()<deadline){
-      const messages=await this.messages() as Array<Record<string,unknown>>;
-      const user=messages.find(message=>message.id===userMessageId&&message.type==="user");
-      if(!user)throw new Error("OPENCODE_ACCEPTED_USER_MESSAGE_NOT_FOUND");
-      const created=((user.time as {created?:number}|undefined)?.created??0);
-      const assistants=messages.filter(message=>message.type==="assistant"&&
-        (((message.time as {created?:number}|undefined)?.created??0)>=created));
-      const completed=assistants.find(message=>
-        typeof (message.time as {completed?:number}|undefined)?.completed==="number"&&
-        message.finish==="stop");
-      if(completed){
-        if(completed.error)throw new Error("OPENCODE_ASSISTANT_TURN_FAILED");
-        return completed;
-      }
-      const failed=assistants.find(message=>message.error||message.finish==="error");
-      if(failed)throw new Error("OPENCODE_ASSISTANT_TURN_FAILED");
+      const inspection=await this.inspectTurn(userMessageId);
+      if(inspection.status==="completed")return inspection.assistant;
+      if(inspection.status==="failed")throw new Error("OPENCODE_ASSISTANT_TURN_FAILED");
+      if(inspection.status==="ambiguous")throw new Error("OPENCODE_TURN_ASSOCIATION_AMBIGUOUS");
       await new Promise(resolve=>setTimeout(resolve,750));
     }
     throw new Error("OPENCODE_TURN_OUTCOME_UNCERTAIN_TIMEOUT");
