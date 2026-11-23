@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {mkdtempSync,realpathSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {OpenCodeSessionAdapter,tryAcquireOpenCodeSessionLock} from "./opencode-session-adapter.js";
+import {OpenCodeSessionAdapter,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "./opencode-session-adapter.js";
 import {exposedToolNames,toolNamesFor} from "./server/server-helpers.js";
 
 const root=mkdtempSync(join(tmpdir(),"opencode-session-adapter-"));
@@ -26,6 +26,21 @@ const adapter=await OpenCodeSessionAdapter.authorize({
 });
 
 try{
+  // Real native OpenCode GET includes variant="default" even when create omitted it.
+  const baseline={agent:"build",model:{providerID:"opencode-go",id:"deepseek-v4.1-flash"}};
+  const nativeIdentity={id:sessionId,location:{directory:canonicalRoot},agent:"build",model:{providerID:"opencode-go",id:"deepseek-v4.1-flash",variant:"default"}};
+  assert.equal(matchesOpenCodeSessionSelection(nativeIdentity,baseline),true,"native default must match omitted requested variant");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,variant:undefined}},baseline),true,"omitted native variant is also default");
+  assert.equal(matchesOpenCodeSessionSelection(nativeIdentity,{...baseline,model:{...baseline.model,variant:"default"}}),true,"explicit default must match");
+  assert.equal(matchesOpenCodeSessionSelection(nativeIdentity,{...baseline,model:{...baseline.model,variant:"medium"}}),false,"different requested variant must fail closed");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,variant:"high"}},baseline),false,"different native variant must fail closed");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,id:"different-model"}},baseline),false,"model id mismatch must fail");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,providerID:"different-provider"}},baseline),false,"provider mismatch must fail");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,agent:"plan"},baseline),false,"agent mismatch must fail");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:undefined},baseline),false,"missing native model must fail");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,unknown:"extra"} as typeof nativeIdentity.model},baseline),false,"unexpected model fields must fail");
+  assert.equal(matchesOpenCodeSessionSelection({...nativeIdentity,model:{...nativeIdentity.model,variant:null as unknown as string}},baseline),false,"null variant must not be treated as omitted");
+
   const sessionLocks=new Set<string>();
   const unlockFirst=tryAcquireOpenCodeSessionLock(sessionLocks,sessionId);
   assert.ok(unlockFirst);

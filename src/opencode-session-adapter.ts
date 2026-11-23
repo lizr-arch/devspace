@@ -27,6 +27,23 @@ export interface OpenCodeSessionObservation {
   nextSafeAction:string;
 }
 
+/** Match the exact native Session selection. OpenCode serializes an omitted
+ * model variant as "default"; that one equivalence is intentional. */
+export function matchesOpenCodeSessionSelection(
+  actual: OpenCodeSessionIdentity,
+  expected: {agent?: string; model?: OpenCodeSessionIdentity["model"]},
+): boolean {
+  const model=actual.model;
+  if(!expected.agent || !expected.model || actual.agent!==expected.agent || !model ||
+    !model.providerID || !model.id ||
+    (model.variant!==undefined && typeof model.variant!=="string") ||
+    Object.keys(model).some(key=>!["providerID","id","variant"].includes(key)))
+    return false;
+  return model.providerID===expected.model.providerID &&
+    model.id===expected.model.id &&
+    (model.variant??"default")===(expected.model.variant??"default");
+}
+
 export type OpenCodeTurnInspection=
    | {status:"pending";running?:boolean}
   | {status:"ambiguous";reason:string}
