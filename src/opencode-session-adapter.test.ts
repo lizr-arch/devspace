@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {mkdtempSync,realpathSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {OpenCodeSessionAdapter,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "./opencode-session-adapter.js";
+import {OpenCodeSessionAdapter,matchesOpenCodeModel,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "./opencode-session-adapter.js";
 import {exposedToolNames,toolNamesFor} from "./server/server-helpers.js";
 
 const root=mkdtempSync(join(tmpdir(),"opencode-session-adapter-"));
@@ -26,6 +26,17 @@ const adapter=await OpenCodeSessionAdapter.authorize({
 });
 
 try{
+  const defaultModel={providerID:"openai",id:"fixture",variant:"default"};
+  const omittedModel={providerID:"openai",id:"fixture"};
+  assert(matchesOpenCodeModel(defaultModel,omittedModel));
+  assert(matchesOpenCodeModel(omittedModel,defaultModel),"completion may omit accepted default");
+  for(const invalid of [undefined,null,[],{}, {...defaultModel,variant:null},
+    {...defaultModel,variant:"medium"},{...defaultModel,id:"other"},
+    {...defaultModel,providerID:"other"},{...defaultModel,extra:true}]){
+    assert.equal(matchesOpenCodeModel(invalid,defaultModel),false);
+    assert.equal(matchesOpenCodeModel(defaultModel,invalid),false);
+  }
+  assert(matchesOpenCodeModel({...defaultModel,variant:"medium"},{...defaultModel,variant:"medium"}));
   // Real native OpenCode GET includes variant="default" even when create omitted it.
   const baseline={agent:"build",model:{providerID:"opencode-go",id:"deepseek-v4.1-flash"}};
   const nativeIdentity={id:sessionId,location:{directory:canonicalRoot},agent:"build",model:{providerID:"opencode-go",id:"deepseek-v4.1-flash",variant:"default"}};

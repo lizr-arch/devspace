@@ -244,7 +244,7 @@ export class CoachReviewEventStore {
   acceptManagedOpenCodeSession(workspaceId:string,operationId:string,sessionId:string,ready=false){return acceptManagedOpenCodeSession(this.db,workspaceId,operationId,sessionId,ready);}
   acceptOpenCodeTask(workspaceId:string,operationId:string,userMessageId:string) {return acceptOpenCodeTask(this.db,workspaceId,operationId,userMessageId);}
   markOpenCodeTaskRunning(workspaceId:string,operationId:string,userMessageId:string) {return markOpenCodeTaskRunning(this.db,workspaceId,operationId,userMessageId);}
-  markOpenCodeTaskUncertain(workspaceId:string,operationId:string) {return markOpenCodeTaskUncertain(this.db,workspaceId,operationId);}
+  markOpenCodeTaskUncertain(workspaceId:string,operationId:string,code?:string) {return markOpenCodeTaskUncertain(this.db,workspaceId,operationId,code);}
   finishOpenCodeTask(workspaceId:string,operationId:string,userMessageId:string,state:'COMPLETED'|'FAILED',eventId?:number) {return finishOpenCodeTask(this.db,workspaceId,operationId,userMessageId,state,eventId);}
   recordOpenCodeCompletion(workspaceId:string,operationId:string,userMessageId:string,packet:Record<string,unknown>) {
     let created=false;

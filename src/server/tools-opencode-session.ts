@@ -2,7 +2,7 @@ import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import {realpath} from "node:fs/promises";
 import {computeRequestHash,canonicalizeJson} from "../operation-registry.js";
-import {OpenCodeSessionAdapter,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "../opencode-session-adapter.js";
+import {OpenCodeSessionAdapter,matchesOpenCodeModel,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "../opencode-session-adapter.js";
 import type {ServerContext} from "./server-types.js";
 import {registerAppTool,textBlock} from "./server-helpers.js";
 import {resultOutputSchema} from "./server-types.js";
@@ -192,7 +192,8 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
        try{
          const turn=await adapter.inspectTurn(accepted.userMessageId);
          const native=ctx.coachReviewEvents.getOpenCodeTask(workspaceId,operationId!);
-         settlement={nativeTurn:turn.status,taskState:native?.state??null,eventId:native?.event_id??null,
+          settlement={nativeTurn:turn.status,taskState:native?.state??null,eventId:native?.event_id??null,
+            ...(native?.settlementDiagnostic?{diagnostic:native.settlementDiagnostic}:{}),
            assessment:turn.status==="completed"&&!native?.event_id?"NATIVE_COMPLETED_EVIDENCE_NOT_FROZEN":
              turn.status==="ambiguous"?"TURN_ASSOCIATION_AMBIGUOUS_DO_NOT_RESEND":"AWAITING_SETTLEMENT",
            ...(turn.status==="completed"?{assistantMessageId:turn.assistant.id}:{}),
@@ -387,9 +388,7 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
         let assistant=inspection.assistant;
        let reviewEvidence;
        if(native){
-         const nativeModel=assistant.model as {providerID?:string;id?:string;variant?:string}|undefined;
-         const acceptedModel=model as typeof nativeModel;
-         if(!nativeModel||!acceptedModel||nativeModel.providerID!==acceptedModel.providerID||nativeModel.id!==acceptedModel.id||nativeModel.variant!==acceptedModel.variant)
+          if(!matchesOpenCodeModel(assistant.model,model))
            throw new Error('OPENCODE_TASK_MODEL_MISMATCH');
          const workspace=ctx.workspaces.getWorkspace(workspaceId!);
          if(await realpath(workspace.root)!==native.binding.directory||native.binding.sessionId!==sessionId||native.user_message_id!==userMessageId)
@@ -408,7 +407,7 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
            // attributing today's filesystem to an old native completion.
            const completedAt=(assistant.time as {completed?:number}|undefined)?.completed;
            if(captureNotBefore!==undefined&&(typeof completedAt!=="number"||!Number.isFinite(completedAt)||completedAt<captureNotBefore)){
-             ctx.coachReviewEvents.markOpenCodeTaskUncertain(workspaceId!,operationId);
+              ctx.coachReviewEvents.markOpenCodeTaskUncertain(workspaceId!,operationId,"OPENCODE_TASK_RECOVERY_REQUIRES_EVIDENCE_RECONCILIATION");
              console.error("OpenCode settlement pending",operationId,"OPENCODE_TASK_RECOVERY_REQUIRES_EVIDENCE_RECONCILIATION");
              return;
            }
@@ -438,7 +437,7 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
         if(code!==lastErrorCode)console.error("OpenCode settlement pending",operationId,code);
         lastErrorCode=code;
        const record=ctx.operations.getOperation(operationId);
-       if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId);
+        if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId,code);
       // A temporary API/network failure is not a terminal turn result. Keep
       // checking within the fixed recovery window; never resend the prompt.
       await new Promise(resolve=>setTimeout(resolve,2000));
@@ -447,10 +446,10 @@ async function settleAccepted(ctx:ServerContext,adapter:OpenCodeSessionAdapter,o
   // Keep ACCEPTED durable. Expiration is uncertainty, never evidence of failure.
   if(isStopped())return;
   const record=ctx.operations.getOperation(operationId);
-  if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId);
+  if(record?.workspaceId)ctx.coachReviewEvents.markOpenCodeTaskUncertain(record.workspaceId,operationId,"OPENCODE_SETTLEMENT_WINDOW_EXPIRED_DO_NOT_RESEND");
   console.error("OpenCode settlement pending",operationId,"OPENCODE_SETTLEMENT_WINDOW_EXPIRED_DO_NOT_RESEND");
 }
 
 function settlementErrorCode(error:unknown):string{
-  return error instanceof Error?error.message.match(/^OPENCODE_[A-Z0-9_]+/)?.[0]??"OPENCODE_SETTLEMENT_ERROR":"OPENCODE_SETTLEMENT_ERROR";
+  return error instanceof Error?error.message.match(/^OPENCODE_[A-Z0-9_]{1,120}(?=$|[^A-Z0-9_])/)?.[0]??"OPENCODE_SETTLEMENT_ERROR":"OPENCODE_SETTLEMENT_ERROR";
 }

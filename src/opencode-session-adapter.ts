@@ -27,21 +27,28 @@ export interface OpenCodeSessionObservation {
   nextSafeAction:string;
 }
 
+/** One identity rule for creation and settlement; only omitted/default variants
+ * are equivalent. Missing identities, nulls and unknown fields fail closed. */
+export function matchesOpenCodeModel(actual:unknown,expected:unknown):boolean {
+  const valid=(value:unknown):value is NonNullable<OpenCodeSessionIdentity["model"]>=>{
+    if(!value||typeof value!=="object"||Array.isArray(value))return false;
+    const model=value as Record<string,unknown>;
+    return typeof model.providerID==="string"&&model.providerID.length>0&&
+      typeof model.id==="string"&&model.id.length>0&&
+      (model.variant===undefined||typeof model.variant==="string")&&
+      Object.keys(model).every(key=>["providerID","id","variant"].includes(key));
+  };
+  return valid(actual)&&valid(expected)&&actual.providerID===expected.providerID&&
+    actual.id===expected.id&&(actual.variant??"default")===(expected.variant??"default");
+}
+
 /** Match the exact native Session selection. OpenCode serializes an omitted
  * model variant as "default"; that one equivalence is intentional. */
 export function matchesOpenCodeSessionSelection(
   actual: OpenCodeSessionIdentity,
   expected: {agent?: string; model?: OpenCodeSessionIdentity["model"]},
 ): boolean {
-  const model=actual.model;
-  if(!expected.agent || !expected.model || actual.agent!==expected.agent || !model ||
-    !model.providerID || !model.id ||
-    (model.variant!==undefined && typeof model.variant!=="string") ||
-    Object.keys(model).some(key=>!["providerID","id","variant"].includes(key)))
-    return false;
-  return model.providerID===expected.model.providerID &&
-    model.id===expected.model.id &&
-    (model.variant??"default")===(expected.model.variant??"default");
+  return Boolean(expected.agent)&&actual.agent===expected.agent&&matchesOpenCodeModel(actual.model,expected.model);
 }
 
 export type OpenCodeTurnInspection=

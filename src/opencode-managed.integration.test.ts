@@ -18,7 +18,7 @@ import type {ServerContext} from './server/server-types.js';
 import {initializeNotificationChannels,createNotificationChannel} from './coach-notification-channels.js';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'managed-opencode-'))),workspace=join(root,'project');mkdirSync(workspace);
-const ws='ws_managed',sessionId='ses_managedfixture',model={providerID:'openai',id:'fixture',variant:'medium'};
+const ws='ws_managed',sessionId='ses_managedfixture',model={providerID:'openai',id:'fixture',variant:'default'};
 const events=new CoachReviewEventStore(join(root,'events')),operations=new OperationRegistry(join(root,'operations'));
 const task=fixtureTask(workspace,ws),delivery={workspaceId:'ws_destination',nonce:'1'.repeat(32),source:'paired_chrome_extension' as const};
 const receipts=new Database(join(dirname(events.path),'coach-delivery-receipts.sqlite'));
@@ -29,7 +29,8 @@ const saved={...process.env},originalAuthorize=OpenCodeSessionAdapter.authorize,
 process.env.DEVSPACE_OPENCODE_TASK_SESSIONS='true';
 process.env.DEVSPACE_OPENCODE_TEST_DIRECTORY=join(root,'missing-legacy-directory');
  let creates=0,posts=0,reads=0,completed=false,lostReply=false,selection=model,paginatedReads=0;
- let completedAt=121;
+  let completedAt=121;
+let assistantModel:{providerID:string;id:string;variant?:string}=model;
 let releaseCreate:()=>void=()=>{};
 const createBarrier=new Promise<void>(resolve=>{releaseCreate=resolve;});
 let holdFirstCreate=true,changeAfterIdle=false;
@@ -41,7 +42,7 @@ const adapter=await originalAuthorize({baseUrl:'http://127.0.0.1:49374',director
    const query=new URL('http://localhost'+path).searchParams;
    const transcript=posts?[{id:'u'+posts,type:'user',time:{created:1}},
      ...(completed?[...Array.from({length:110},(_,i)=>({id:`step_${posts}_${i}`,type:'assistant',model,time:{created:i+2,completed:i+3},finish:'tool-calls'})),
-       {id:'a'+posts,type:'assistant',model,time:{created:120,completed:completedAt},finish:'stop',content:[{type:'text',text:'fixture'}]}]:[])]:[];
+        {id:'a'+posts,type:'assistant',model:assistantModel,time:{created:120,completed:completedAt},finish:'stop',content:[{type:'text',text:'fixture'}]}]:[])]:[];
    if(query.get('order')==='desc')return {status:200,body:{data:transcript.slice(-50).reverse(),cursor:{next:null,previous:null}}};
    const offset=Number(query.get('cursor')??0);if(offset)paginatedReads++;
    return {status:200,body:{data:transcript.slice(offset,offset+50),cursor:{previous:null,next:
@@ -139,7 +140,11 @@ try{
   const stopHeld=startOpenCodeSessionRecovery(ctx);await until(()=>held>0);stopHeld();
   await until(()=>ctx.opencodeSettlingOperations.size===0);
   assert.equal(events.getOpenCodeTask(ws,'send-one')!.event_id,null,'historical completion without frozen evidence must not recapture the present worktree');
-  assert.equal(operations.getOperation('send-one')?.status,'running');
+   assert.equal(operations.getOperation('send-one')?.status,'running');
+   const heldDiagnostic=events.getOpenCodeTask(ws,'send-one')!.settlementDiagnostic;
+   assert.equal(heldDiagnostic?.firstCode,'OPENCODE_TASK_RECOVERY_REQUIRES_EVIDENCE_RECONCILIATION');
+   const heldObservation=await client.callTool({name:'opencode_task_session_observe',arguments:{workspaceId:ws,sessionId,operationId:'send-one'}});
+   assert.equal((heldObservation.structuredContent as any).settlement.diagnostic.firstCode,heldDiagnostic.firstCode);
   assert.equal(posts,1);
   completed=false;
   const stop=startOpenCodeSessionRecovery(ctx);
@@ -164,7 +169,15 @@ try{
  completed=false;
  assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
  assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
- completed=true;await until(()=>operations.getOperation('rework-one')?.status==='succeeded');
+  assistantModel={...model,id:'wrong-assistant-model'};completed=true;
+  await until(()=>events.getOpenCodeTask(ws,'rework-one')?.settlementDiagnostic?.lastCode==='OPENCODE_TASK_MODEL_MISMATCH');
+  assert.equal(events.getOpenCodeTask(ws,'rework-one')!.event_id,null,'wrong final model cannot create evidence');
+  assert.equal(operations.getOperation('rework-one')?.status,'running');
+  assert.equal(posts,2,'failed settlement must not repeat the native prompt');
+  assistantModel={providerID:model.providerID,id:model.id};
+  await until(()=>operations.getOperation('rework-one')?.status==='succeeded');
+  assert.equal(posts,2,'omitted final default variant settles without redispatch');
+  assert.equal((events.getEvidence(ws,'rework-one') as any)?.report?.valid,false,'invalid/missing report is retained as a finding, not a lost completion');
  assert.equal(events.getOpenCodeTask(ws,'rework-one')!.binding.sessionId,sessionId);
  const getNative=events.getOpenCodeTask.bind(events);
  events.getOpenCodeTask=(...args:Parameters<typeof getNative>)=>{
@@ -175,7 +188,9 @@ try{
  assert.equal(mismatchedObservation.isError??false,false);
  assert.equal((mismatchedObservation.structuredContent as any).operation,undefined,'observation cannot project another Session operation');
  events.getOpenCodeTask=getNative;
- const reopened=new CoachReviewEventStore(join(root,'events'));assert.equal(reopened.managedOpenCodeSessionById(ws,sessionId)?.state,'READY');reopened.close();
+  const reopened=new CoachReviewEventStore(join(root,'events'));assert.equal(reopened.managedOpenCodeSessionById(ws,sessionId)?.state,'READY');
+  assert.equal(reopened.getOpenCodeTask(ws,'rework-one')!.settlementDiagnostic.firstCode,'OPENCODE_TASK_MODEL_MISMATCH','diagnosis survives store reopen');
+  reopened.close();
  receipts.prepare('UPDATE browser_notification_grants SET expires_at=0').run();
  assert.throws(()=>events.assertDeliveryRoute(delivery),/ROUTE_NOT_CLAIMED/);
  assert.equal((await send('expired')).isError,true);assert.equal(posts,2);
