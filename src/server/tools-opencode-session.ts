@@ -2,7 +2,7 @@ import type {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import {realpath} from "node:fs/promises";
 import {computeRequestHash,canonicalizeJson} from "../operation-registry.js";
-import {OpenCodeSessionAdapter,tryAcquireOpenCodeSessionLock} from "../opencode-session-adapter.js";
+import {OpenCodeSessionAdapter,matchesOpenCodeSessionSelection,tryAcquireOpenCodeSessionLock} from "../opencode-session-adapter.js";
 import type {ServerContext} from "./server-types.js";
 import {registerAppTool,textBlock} from "./server-helpers.js";
 import {resultOutputSchema} from "./server-types.js";
@@ -90,7 +90,7 @@ export function registerManagedOpenCodeTools(server:McpServer,ctx:ServerContext)
       if(!binding||binding.binding.requestHash!==requestHash)throw Error("OPENCODE_SESSION_BINDING_SCOPE");
       const adapter=await OpenCodeSessionAdapter.authorize({baseUrl,directory,sessionId});
       const identity=await adapter.readSession();
-      if(identity.agent!==agent||canonicalizeJson(identity.model)!==canonicalizeJson(model))throw Error("OPENCODE_SESSION_SELECTION_MISMATCH");
+      if(!matchesOpenCodeSessionSelection(identity,{agent,model}))throw Error("OPENCODE_SESSION_SELECTION_MISMATCH");
       ctx.coachReviewEvents.assertDeliveryRoute(delivery);verifyTask(directory,workspaceId,task);
       ctx.coachReviewEvents.acceptManagedOpenCodeSession(workspaceId,operationId,sessionId,true);
       const result={content:[textBlock("OpenCode task Session created and bound; no developer prompt sent. TUI visibility NOT_VERIFIED.")],
@@ -234,7 +234,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
        try{
        // Hold the per-session lock across all awaits through POST and durable receipt.
          const preflightIdentity=await adapter.readSession();
-         if(managed&&(preflightIdentity.agent!==binding.agent||canonicalizeJson(preflightIdentity.model)!==canonicalizeJson(binding.model)))
+         if(managed&&!matchesOpenCodeSessionSelection(preflightIdentity,{agent:binding.agent,model:binding.model}))
            throw Error("OPENCODE_TASK_SESSION_SELECTION_CHANGED");
         if(task&&(!preflightIdentity.model?.providerID||!preflightIdentity.model.id||!preflightIdentity.agent))
           throw new Error('OPENCODE_TASK_SELECT_AGENT_AND_MODEL_BEFORE_SEND');
