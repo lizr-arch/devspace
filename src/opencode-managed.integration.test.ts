@@ -104,7 +104,10 @@ try{
  selection=model;
  receipts.prepare("UPDATE browser_notification_grants SET revoked_at='fixture'").run();
  assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'reconciliation does not bypass a revoked grant');
- assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false);
+  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,true,'expired predecessor does not invalidate active successor');
+  receipts.prepare('UPDATE browser_notification_channels SET expires_at=0 WHERE channel_id=?').run(channel.channel_id);
+  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false,'expired successor fails closed');
+  assert.equal((await send('expired-successor',{delivery:resumedDelivery})).isError,true);assert.equal(posts,2);
  receipts.prepare("UPDATE browser_notification_grants SET revoked_at=NULL").run();
  const recordSuccess=operations.recordSuccess.bind(operations);let successGap=true;
  operations.recordSuccess=(...args:Parameters<typeof recordSuccess>)=>{
