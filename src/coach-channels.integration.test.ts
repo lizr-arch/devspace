@@ -20,6 +20,11 @@ const server=createServer();await new Promise<void>(r=>server.listen(0,"127.0.0.
 const ws="ws_project",ext="bapcebjlgncogfpgbhllioaichcldkbl",urlA="https://chatgpt.com/g/project/c/12345678",urlB="https://chatgpt.com/c/87654321";
 let started:Awaited<ReturnType<typeof manager.start>>|undefined,reader:Database.Database|undefined;
 try{
+  const registry=new Database(join(root,"state","devspace.sqlite"));
+  registry.exec("CREATE TABLE workspace_sessions(id TEXT PRIMARY KEY,root TEXT,mode TEXT,lifecycle_state TEXT)");
+  registry.prepare("INSERT INTO workspace_sessions VALUES(?,?,'checkout','idle')").run(ws,workspace);
+  registry.prepare("INSERT INTO workspace_sessions VALUES(?,?,'checkout','closed')").run("ws_other",workspace);
+  registry.close();
   started=await manager.start({workspaceId:ws,workspaceRoot:workspace,port,pairedExtensionId:ext,authorizedWorkspaceIds:[ws,"ws_other"]});
   const base="http://127.0.0.1:"+port,auth={Authorization:"Bearer "+started.token,Origin:"chrome-extension://"+ext,"Content-Type":"application/json"};
   const local:Record<string,any>={},session:Record<string,any>={coachPairing:{port,token:started.token}};
@@ -53,7 +58,11 @@ try{
   const send=(msg:any,sender:any={id:ext})=>new Promise<any>(resolve=>listener(msg,sender,resolve));
   const pump=async()=>{await workerEnv.waitIdle();await send({type:"COACH_AUTO_PUMP"});await workerEnv.waitIdle();};
   const api=async(path:string,body?:object,headers:Record<string,string>=auth)=>fetch(base+path,{method:body?"POST":"GET",headers,...(body?{body:JSON.stringify(body)}:{})});
-  const scope=()=>api("/browser-notification/workspaces").then(r=>r.json()) as Promise<any>;
+   const scope=()=>api("/browser-notification/workspaces").then(r=>r.json()) as Promise<any>;
+   assert.equal((await scope()).projects.length,1,"approved idle workspace is discoverable, closed workspace is not");
+   assert.equal((await scope()).projects[0].workspaceId,ws);
+   assert.equal((await api("/browser-notification/local-sessions?workspaceId=outside")).status,403);
+   assert.equal((await api("/browser-notification/local-sessions?workspaceId=ws_other")).status,503,"closed workspace cannot trigger native discovery");
   const create=()=>send({type:"COACH_CHANNEL_CREATE",workspaceId:ws,url:tabs.get(active)!.url,tabId:active,label:"对话 "+active});
   assert.equal((await send({type:"COACH_CHANNEL_SNAPSHOT"},{id:ext,url:"https://chatgpt.com/c/12345678"})).ok,false,"content script cannot mint channel authority");
   const forbidden={channelId:"ch_"+"f".repeat(32),workspaceId:"outside",nonce:"f".repeat(32),url:urlA,tabId:1,createdAt:Date.now(),label:"outside"};

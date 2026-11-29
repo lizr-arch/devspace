@@ -419,7 +419,7 @@ export class ManagedCoachSidecar {
         try{
           reader=new Database(workspacePath,{readonly:true,fileMustExist:true});
           projects=workspaceIds.flatMap(workspaceId=>{
-            const row=reader!.prepare("SELECT root,mode FROM workspace_sessions WHERE id=? AND lifecycle_state='active'").get(workspaceId) as {root:string;mode:string}|undefined;
+            const row=reader!.prepare("SELECT root,mode FROM workspace_sessions WHERE id=? AND lifecycle_state IN ('active','idle')").get(workspaceId) as {root:string;mode:string}|undefined;
             return row?[{workspaceId,...row}]:[];
           });
         }catch{/* Unknown metadata never invents a directory or expands scope. */}finally{reader?.close();}
@@ -475,7 +475,7 @@ export class ManagedCoachSidecar {
           const path=join(dirname(entry.database.name),"devspace.sqlite");
           if(!existsSync(path)||lstatSync(path).isSymbolicLink()||realpathSync(path)!==path)throw Error("WORK_SCOPE_FORBIDDEN");
           reader=new Database(path,{readonly:true,fileMustExist:true});
-          const row=reader.prepare("SELECT root FROM workspace_sessions WHERE id=? AND lifecycle_state='active'").get(workspaceId) as {root:string}|undefined;
+          const row=reader.prepare("SELECT root FROM workspace_sessions WHERE id=? AND lifecycle_state IN ('active','idle')").get(workspaceId) as {root:string}|undefined;
           if(!row||realpathSync(row.root)!==row.root||!lstatSync(row.root).isDirectory())throw Error("WORK_SCOPE_FORBIDDEN");
           const result=await OpenCodeSessionAdapter.listLocalSessions({directory:row.root,baseUrl:process.env.DEVSPACE_OPENCODE_TEST_BASE_URL??"http://127.0.0.1:49374"});
           return send(res,200,{ok:true,workspaceId,...result},cors);

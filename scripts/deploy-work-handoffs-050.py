@@ -16,6 +16,7 @@ C = Path(__file__).resolve().parents[1]
 P = Path("/Users/liz/agy/devspace")
 S = Path.home() / ".local/share/devspace"
 BASE = "7cc56f0aa2887f71fb99055ff3d05c23ee3fd82f"
+ADDED_TOOLS = 2
 MODULES = {"coach-work-handoffs.js", "coach-channel-tasks.js", "coach-delivery-route.js",
            "coach-review-events.js", "managed-coach-sidecar.js", "opencode-session-adapter.js",
            "server/server-helpers.js", "server/server-types.js", "server/tools-info.js",
@@ -207,7 +208,7 @@ def main():
             raise RuntimeError("No healthy new boot; inspect receipt, do not restart again")
         public = get("https://mcp.workspaceport.com/healthz")
         assert health["bootId"] == public["bootId"] and health["schemaFingerprint"] == public["schemaFingerprint"]
-        assert health["tools"] == health_before["tools"] + 2
+        assert health["tools"] == health_before["tools"] + ADDED_TOOLS
         assert "opencode-work-handoff-v1+" in health["schemaRevision"]
         assert {name: sha(Path(name)) for name in report["protectedBefore"]} == report["protectedBefore"]
         assert {p: sha(P / p) for p in git(P, "ls-files", "--others", "--exclude-standard").splitlines()} == report["untrackedBefore"]
