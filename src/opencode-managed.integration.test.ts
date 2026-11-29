@@ -102,12 +102,9 @@ try{
  selection={...model,id:'wrong-created-model'};
  assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'accepted creation cannot reconcile the wrong model');
  selection=model;
- receipts.prepare("UPDATE browser_notification_grants SET revoked_at='fixture'").run();
- assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'reconciliation does not bypass a revoked grant');
-  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,true,'expired predecessor does not invalidate active successor');
-  receipts.prepare('UPDATE browser_notification_channels SET expires_at=0 WHERE channel_id=?').run(channel.channel_id);
-  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false,'expired successor fails closed');
-  assert.equal((await send('expired-successor',{delivery:resumedDelivery})).isError,true);assert.equal(posts,2);
+  receipts.prepare("UPDATE browser_notification_grants SET revoked_at='fixture'").run();
+  assert.equal((await create('create-one')).isError,true);assert.equal(creates,1,'reconciliation does not bypass a revoked grant');
+  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false);
  receipts.prepare("UPDATE browser_notification_grants SET revoked_at=NULL").run();
  const recordSuccess=operations.recordSuccess.bind(operations);let successGap=true;
  operations.recordSuccess=(...args:Parameters<typeof recordSuccess>)=>{
@@ -209,10 +206,13 @@ try{
   const reopened=new CoachReviewEventStore(join(root,'events'));assert.equal(reopened.managedOpenCodeSessionById(ws,sessionId)?.state,'READY');
   assert.equal(reopened.getOpenCodeTask(ws,'rework-one')!.settlementDiagnostic.firstCode,'OPENCODE_TASK_MODEL_MISMATCH','diagnosis survives store reopen');
   reopened.close();
- receipts.prepare('UPDATE browser_notification_grants SET expires_at=0').run();
- assert.throws(()=>events.assertDeliveryRoute(delivery),/ROUTE_NOT_CLAIMED/);
- assert.equal((await send('expired')).isError,true);assert.equal(posts,2);
- assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false);
+  receipts.prepare('UPDATE browser_notification_grants SET expires_at=0').run();
+  assert.throws(()=>events.assertDeliveryRoute(delivery),/ROUTE_NOT_CLAIMED/);
+  assert.equal((await send('expired')).isError,true);assert.equal(posts,2);
+  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,true,'expired predecessor does not invalidate active successor');
+  receipts.prepare('UPDATE browser_notification_channels SET expires_at=0 WHERE channel_id=?').run(channel.channel_id);
+  assert.equal(((await status('create-one')).structuredContent as any).binding.deliveryValid,false,'expired successor fails closed');
+  assert.equal((await send('expired-successor',{delivery:resumedDelivery})).isError,true);assert.equal(posts,2);
  receipts.prepare('UPDATE browser_notification_grants SET expires_at=?').run(Date.now()+60000);
  const lostDoc=fixtureDocument.replace('task_id: fixture-task','task_id: lost-task'),lostPath='.devspace/coach/tasks/lost-task/TASK.md';
  mkdirSync(join(workspace,'.devspace/coach/tasks/lost-task'),{recursive:true});writeFileSync(join(workspace,lostPath),lostDoc);
