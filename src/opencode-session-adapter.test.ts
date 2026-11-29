@@ -26,6 +26,18 @@ const adapter=await OpenCodeSessionAdapter.authorize({
 });
 
 try{
+  const listed=await OpenCodeSessionAdapter.listLocalSessions({baseUrl:"http://127.0.0.1:49374",directory:root,
+    request:async(method,path,directory)=>{
+      assert.equal(method,"GET");assert.equal(path,"/api/session?limit=50");assert.equal(directory,canonicalRoot);
+      return {status:200,body:{data:[
+        {id:sessionId,title:"approved",location:{directory:canonicalRoot},outcome:"succeeded"},
+        {id:"ses_other",title:"PRIVATE_OTHER_ROOT",location:{directory:"/outside"}},
+        {id:"bad-id",location:{directory:canonicalRoot}},
+      ]}};
+    }});
+  assert.equal(listed.sessions.length,1);assert.equal(listed.sessions[0].title,"approved");
+  assert(!JSON.stringify(listed).includes("PRIVATE_OTHER_ROOT"));
+  await assert.rejects(OpenCodeSessionAdapter.listLocalSessions({baseUrl:"https://external.example",directory:root}),/LOOPBACK/);
   const defaultModel={providerID:"openai",id:"fixture",variant:"default"};
   const omittedModel={providerID:"openai",id:"fixture"};
   assert(matchesOpenCodeModel(defaultModel,omittedModel));

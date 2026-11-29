@@ -23,7 +23,7 @@ try{
   started=await manager.start({workspaceId:ws,workspaceRoot:workspace,port,pairedExtensionId:ext,authorizedWorkspaceIds:[ws,"ws_other"]});
   const base="http://127.0.0.1:"+port,auth={Authorization:"Bearer "+started.token,Origin:"chrome-extension://"+ext,"Content-Type":"application/json"};
   const local:Record<string,any>={},session:Record<string,any>={coachPairing:{port,token:started.token}};
-  let listener:Function=()=>{},active=1,lostReply=false,lostBeforeCommit=false;const sent:any[]=[];
+  let listener:Function=()=>{},active=1,lostReply=false,lostBeforeCommit=false,lostHandoffReply=false;const sent:any[]=[];
   const tabs=new Map([[1,{id:1,url:urlA}],[2,{id:2,url:urlB}]]);
   const area=(data:Record<string,any>)=>({get:async(k:string)=>({[k]:data[k]}),set:async(v:object)=>{Object.assign(data,v);},
     remove:async(k:string|string[])=>{for(const key of Array.isArray(k)?k:[k])delete data[key];}});
@@ -38,14 +38,20 @@ try{
   const fetchAdapter=async(url:any,init:any={})=>{
     if(lostBeforeCommit&&String(url).endsWith("/channels/create")){lostBeforeCommit=false;throw Error("network failure before commit");}
     const response=await fetch(url,{...init,headers:{...init.headers,Origin:auth.Origin}});
+    if(lostHandoffReply&&String(url).endsWith("/work/handoff")){lostHandoffReply=false;throw Error("lost handover response after commit");}
     if(lostReply&&String(url).endsWith("/channels/create")){lostReply=false;throw Error("lost reply after server commit");}
     return response;
   };
-  const restartWorker=()=>runInNewContext(readFileSync("coach-browser-extension/auto-worker.js","utf8"),{chrome,fetch:fetchAdapter,crypto:webcrypto,URL,
-    Date,console,setTimeout,clearTimeout,AbortController,TextEncoder,TextDecoder,structuredClone});
+  let workerEnv:any;
+  const restartWorker=()=>{
+    workerEnv={chrome,fetch:fetchAdapter,crypto:webcrypto,URL,Date,console,setTimeout,clearTimeout,AbortController,TextEncoder,TextDecoder,structuredClone};
+    runInNewContext(readFileSync("coach-browser-extension/auto-worker.js","utf8")+`
+      globalThis.waitIdle=async()=>{const end=Date.now()+6000;while(autoBusy){if(Date.now()>end)throw Error("worker timeout");await new Promise(r=>setTimeout(r,10));}};
+    `,workerEnv);
+  };
   restartWorker();
   const send=(msg:any,sender:any={id:ext})=>new Promise<any>(resolve=>listener(msg,sender,resolve));
-  const pump=async()=>{await send({type:"COACH_AUTO_PUMP"});};
+  const pump=async()=>{await workerEnv.waitIdle();await send({type:"COACH_AUTO_PUMP"});await workerEnv.waitIdle();};
   const api=async(path:string,body?:object,headers:Record<string,string>=auth)=>fetch(base+path,{method:body?"POST":"GET",headers,...(body?{body:JSON.stringify(body)}:{})});
   const scope=()=>api("/browser-notification/workspaces").then(r=>r.json()) as Promise<any>;
   const create=()=>send({type:"COACH_CHANNEL_CREATE",workspaceId:ws,url:tabs.get(active)!.url,tabId:active,label:"对话 "+active});
@@ -67,8 +73,8 @@ try{
   assert.equal(notificationDelivery(reader,ws,a.channel_id).chatUrl,urlA);
   assert.throws(()=>notificationDelivery(reader!,ws),/GRANT_REQUIRED/,"never select a recent channel");
   const task=fixtureTask(workspace,ws);
-  function complete(channel:NotificationChannel,operationId:string){
-    const delivery=channelDelivery(channel),sessionId="ses_"+operationId,userMessageId="u_"+operationId;
+  function complete(channel:NotificationChannel,operationId:string,sessionId="ses_"+operationId){
+    const delivery=channelDelivery(channel),userMessageId="u_"+operationId;
     events.beginOpenCodeTask({workspaceId:ws,operationId,sessionId,directory:workspace,task,stageId:"test",requestHash:"a".repeat(64),delivery,sendTool:"opencode_task_send"});
     events.acceptOpenCodeTask(ws,operationId,userMessageId);
     return events.recordOpenCodeCompletion(ws,operationId,userMessageId,{
@@ -80,7 +86,7 @@ try{
   }
   const eventA=complete(a,"channelA"),eventB=complete(b,"channelB");
   await pump();await pump();await pump();
-  assert.equal(sent.length,2);assert(sent.find(s=>s.id===1)?.msg.instruction.includes("channelA"));
+  assert.equal(sent.length,2,JSON.stringify(session.coachAutoLastCheck));assert(sent.find(s=>s.id===1)?.msg.instruction.includes("channelA"));
   assert(sent.find(s=>s.id===2)?.msg.instruction.includes("channelB"));
   assert(!sent.find(s=>s.id===1)?.msg.instruction.includes("channelB"));
   assert.equal(events.webGptTurnAck(ws,eventA.eventId),undefined,"simulated DOM does not create real ACK");
@@ -121,5 +127,42 @@ try{
   complete(c,"otherProjectChannel");await pump();await pump();
   assert.equal(sent.length,4);assert.equal(sent[3].id,3);
   assert(sent[3].msg.instruction.includes(ws),"execution workspace is never replaced by delivery project");
+  // New chat handover exercises actual worker + HTTP + both durable stores.
+  events.beginManagedOpenCodeSession({workspaceId:ws,operationId:"managedB",directory:workspace,task,
+    delivery:channelDelivery(b),baseUrl:"http://127.0.0.1:49374",requestHash:"b".repeat(64),
+    model:{providerID:"fixture",id:"fixture"},agent:"build"});
+  events.acceptManagedOpenCodeSession(ws,"managedB","ses_channelB",true);
+  tabs.set(4,{id:4,url:"https://chatgpt.com/c/44444444"});active=4;
+  await workerEnv.waitIdle();
+  const take={type:"COACH_CHANNEL_WORK_CREATE",workspaceId:ws,sessionId:"ses_channelB",
+    expectedHandoffId:null,url:tabs.get(4)!.url,tabId:4};
+  assert.equal((await send(take,{id:ext,url:urlB})).ok,false,"chat scripts cannot request takeover");
+  lostHandoffReply=true;
+  assert.equal((await send(take)).ok,false);
+  await workerEnv.waitIdle();
+  const pending=await send({type:"COACH_CHANNEL_WORKS"}),work=pending.works[0];
+  assert.equal(work.handoffState,"PENDING");
+  assert.equal(Object.keys(pending.pendingRequests).length,1,"uncertain HTTP response keeps exact replay request");
+  const recoveredHandoff=await send({type:"COACH_CHANNEL_WORK_RETRY",key:ws+":ses_channelB"});
+  assert.equal(recoveredHandoff.handoff.handoffId,work.handoffId);
+  await pump();await pump();
+  const handoffMessages=sent.filter(s=>s.msg.instruction.includes("opencode_work_resume"));
+  assert.equal(handoffMessages.length,1,"lost HTTP response never duplicates handover DOM send");
+  assert.equal(handoffMessages[0].id,4);
+  complete(b,"afterHandoff","ses_channelB");await pump();
+  assert.equal(sent.filter(s=>s.msg.instruction.includes("afterHandoff")).length,0,"pending handover suppresses completion delivery");
+  const originalTasks=await api("/browser-notification/channel-tasks?channelId="+b.channel_id).then(r=>r.json()) as any;
+  assert.equal(originalTasks.rows.find((t:any)=>t.operationId==="afterHandoff").replaced,true);
+  const targetTasks=await api("/browser-notification/channel-tasks?channelId="+work.channelId).then(r=>r.json()) as any;
+  assert(targetTasks.rows.some((t:any)=>t.operationId==="afterHandoff"));
+  assert.equal(events.webGptTurnAck(ws,eventB.eventId),undefined);
+  // Fixture operator confirmation is NOT a real receiving Web GPT turn.
+  events.confirmWorkHandoff(ws,"ses_channelB",work.handoffId,work.handoff.packetSha256);
+  await pump();await pump();
+  const resumed=sent.filter(s=>s.msg.instruction.includes("afterHandoff"));
+  assert.equal(resumed.length,1);assert.equal(resumed[0].id,4,"original immutable packet projects only to successor");
+  assert.equal(sent.filter(s=>s.msg.instruction.includes("operationId=channelB ")).length,1,"previously delivered event is not replayed to successor");
+  restartWorker();await pump();await pump();
+  assert.equal(sent.filter(s=>s.msg.instruction.includes("opencode_work_resume")).length,1,"worker restart does not replay handover");
   console.log("CHANNEL_HTTP_EXTENSION_PASS: two chats / one project, exact HTTP feed-to-tab routing, no cross-delivery, lost reply recovery, scoped task read model, no fabricated ACK, revoke and exact-tab restore. Browser/LLM boundary simulated.");
 }finally{reader?.close();await manager.close();events.close();rmSync(root,{recursive:true,force:true});}

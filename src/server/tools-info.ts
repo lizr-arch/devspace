@@ -124,6 +124,7 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         openCodeTasks:z.object({
           enabled:z.boolean(),createTool:z.string(),sendTool:z.string(),observeTool:z.string(),statusTool:z.string(),
           channelsTool:z.string(),deliveryTool:z.string(),channelProtocol:z.literal(1),
+          contextTool:z.string(),resumeTool:z.string(),workProtocol:z.literal(1),
           deliveryAuthority:z.literal("paired_chrome_extension_review_notification_only"),
           requires:z.array(z.string()),tuiVisibility:z.literal("NOT_VERIFIED"),
         }),
@@ -304,7 +305,8 @@ export function registerInfoTools(server: McpServer, ctx: ServerContext): void {
         openCodeTasks:{
           enabled:runtime.tools.includes("opencode_task_send"),
            createTool:"opencode_task_session_create",sendTool:"opencode_task_send",observeTool:"opencode_task_session_observe",statusTool:"opencode_task_session_status",
-           channelsTool:"opencode_task_channels",deliveryTool:"opencode_task_delivery",channelProtocol:1 as const,
+            channelsTool:"opencode_task_channels",deliveryTool:"opencode_task_delivery",channelProtocol:1 as const,
+            contextTool:"opencode_work_context",resumeTool:"opencode_work_resume",workProtocol:1 as const,
           deliveryAuthority:"paired_chrome_extension_review_notification_only" as const,
           requires:["exact_project_workspace","frozen_task","explicit_model_and_agent","existing_browser_notification_grant"],
           tuiVisibility:"NOT_VERIFIED" as const,

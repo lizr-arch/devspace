@@ -79,6 +79,20 @@ export interface OpenCodeSessionAdapterOptions {
 }
 
 export class OpenCodeSessionAdapter {
+  /** Read one bounded native page; filter exact Location, never expose other roots. */
+  static async listLocalSessions(options:{baseUrl:string;directory:string;request?:OpenCodeSessionAdapterOptions["request"]}){
+    const directory=await realpath(options.directory);
+    if(!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(options.baseUrl))throw Error("OPENCODE_BASE_URL_MUST_BE_LOOPBACK");
+    const response=await (options.request??officialApiRequest(options.baseUrl))("GET","/api/session?limit=50",directory);
+    if(response.status!==200)throw Error("OPENCODE_SESSIONS_UNAVAILABLE");
+    const rows=unwrapData<unknown[]>(response.body);
+    if(!Array.isArray(rows))throw Error("OPENCODE_SESSIONS_INVALID");
+    return {readOnly:true,limit:50,sessions:rows.filter(isRecord).filter(r=>/^ses_[A-Za-z0-9]+$/.test(r.id)&&r.location?.directory===directory)
+      .map(r=>({sessionId:r.id,title:boundedText(r.title??r.id,160),directory,
+        agent:typeof r.agent==="string"?boundedText(r.agent,80):undefined,
+        model:r.model?{providerID:boundedText(r.model.providerID,100),id:boundedText(r.model.id,100),variant:typeof r.model.variant==="string"?boundedText(r.model.variant,80):undefined}:undefined,
+        outcome:boundedText(r.outcome??"unknown",40),updatedAt:typeof r.time?.updated==="number"?r.time.updated:null}))};
+  }
   private readonly directory:string;
   private readonly requestImpl:NonNullable<OpenCodeSessionAdapterOptions["request"]>;
 

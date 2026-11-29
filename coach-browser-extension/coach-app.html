@@ -13,6 +13,18 @@
     <div id="latest-task" class="card" hidden></div>
     <p class="footnote">通知授权不等于执行授权或审核批准。</p>
   </section>
+  <section id="work-view" hidden>
+    <div class="heading"><h1>继续已有工作</h1><button id="refresh-work" class="secondary">刷新</button></div>
+    <p class="muted">选择已有工作，不新建任务、不重跑指令。接替范围是一条本地会话及其任务，不会接管项目内其他对话。</p>
+    <label for="work-search">查找工作 / 本地对话</label><input id="work-search" type="search" placeholder="标题、项目路径或会话">
+    <div id="work-list"></div>
+    <details><summary>选择本地 OpenCode 对话</summary>
+      <label for="local-project">已批准的工作区</label><select id="local-project"></select>
+      <button id="load-local" class="secondary">读取本地对话</button>
+      <p class="footnote">只列出所选目录最近最多 50 条会话。未托管对话仅查看信息，不自动纳管或派发。</p>
+      <div id="local-list"></div>
+    </details>
+  </section>
   <section id="wizard" hidden>
     <p id="step-label" class="eyebrow"></p><h1 id="step-title"></h1>
     <div id="wizard-content"></div>
@@ -28,7 +40,7 @@
   </section>
   <section id="connections-view" hidden>
     <div class="heading"><h1>管理连接</h1><button id="add-connection" class="secondary">新增连接</button></div>
-    <p class="muted">每条任务只发往派发时指定的通道，不会双播或自动转移。</p>
+    <p class="muted">任务默认使用派发时的通道。只有明确选择接替并确认交接后，才转向新对话；不会双播或重跑任务。</p>
     <div id="connection-list"></div>
   </section>
   <section id="settings-view" hidden>
@@ -42,6 +54,6 @@
     <p id="version" class="muted"></p>
   </section>
 </main>
-<nav aria-label="主导航"><button data-view="home" aria-current="page">首页</button><button data-view="tasks-view">任务</button><button data-view="connections-view">连接</button><button data-view="settings-view">设置</button></nav>
+<nav aria-label="主导航"><button data-view="home" aria-current="page">首页</button><button data-view="work-view">继续工作</button><button data-view="tasks-view">任务</button><button data-view="connections-view">连接</button><button data-view="settings-view">设置</button></nav>
 <script src="coach-ui-model.js"></script><script src="coach-app.js"></script>
 </body></html>

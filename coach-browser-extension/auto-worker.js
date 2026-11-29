@@ -29,6 +29,7 @@ const DSH_WAKE_WORKSPACE = "ws_325cba3d-8620-47a7-ba60-0d65f9be1908";
 // a bounded enumeration can never deadlock against the ledger safety limit.
 const AUTO_MAX_PAGES = 40;
 let autoBusy = false;
+let workMutating=false;
 const AUTO_LAST_CHECK = "coachAutoLastCheck";
 const AUTO_BIND_PENDING = "coachAutoPendingBinds";
 // Exact multi-route compatibility layer (TR-DSH-MULTIROUTE-AND-NAVAL-001, I1).
@@ -447,7 +448,7 @@ async function autoNotificationScope() {
     return {ok:false,error:"Sidecar 工作区授权列表无效"};
    return {ok:true,workspaceIds:data.workspaceIds,grants:Array.isArray(data.grants)?data.grants:[],
      channels:Array.isArray(data.channels)?data.channels:[],projects:Array.isArray(data.projects)?data.projects:[],
-     channelProtocol:data.channelProtocol||0,projectNames:data.projectNames||{}};
+     channelProtocol:data.channelProtocol||0,workProtocol:data.workProtocol||0,projectNames:data.projectNames||{}};
 }
 // An uncertain create is recovered by persisted identity, never a replacement.
 async function channelApi(path,body){
@@ -530,7 +531,7 @@ async function channelCreateCurrent(msg){
     throw error;
   }
   await channelSaveGranted(result.channel,r,epoch);
-  void autoPump();
+  if(!msg.deferPump)void autoPump();
   return {ok:true,channelId:r.channelId};
 }
 async function channelRevoke(channelId){
@@ -582,6 +583,98 @@ async function channelRestore(channelId){
   delete routes[channelId];await chrome.storage.local.set({[AUTO_SESSION]:routes});
   await channelSaveGranted(restored,{channelId,nonce:c.nonce,workspaceId:c.workspace_id,url:c.chat_url,tabId:tab.id},epoch);
   return {ok:true};
+}
+async function workSnapshot(){
+  const scope=await autoNotificationScope();if(!scope.ok||scope.workProtocol!==1)throw Error("请升级服务以使用工作交接");
+  const result=await channelApi("/browser-notification/work"),ledger=await autoLedger();
+  return {...result,works:result.works.map(w=>({...w,handoffDelivery:w.handoff?ledger["handoff:"+w.handoff.handoffId]?.state||"pending":null})),
+    pendingRequests:(await chrome.storage.local.get("coachWorkRequests")).coachWorkRequests||{}};
+}
+async function workMutation(fn){
+  if(autoBusy)throw Error("正在投递通知，请稍后重试交接");
+  workMutating=true;autoRouteMutationEpoch++;
+  try{return await fn();}finally{workMutating=false;void autoPump();}
+}
+async function workCreate(msg){
+  if(autoBusy)throw Error("正在投递通知，请稍后重试交接");
+  const tabs=await chrome.tabs.query({active:true,currentWindow:true}),tab=tabs?.[0],url=autoCanonical(tab?.url);
+  if(!url||url!==msg.url||tab.id!==msg.tabId)throw Error("当前对话已变化，请重新确认");
+  const catalog=await workSnapshot(),work=catalog.works.find(w=>w.workspaceId===msg.workspaceId&&w.sessionId===msg.sessionId);
+  if(!work||(work.handoffId||null)!==(msg.expectedHandoffId||null))throw Error("工作负责人已变化，请刷新");
+  const ledger=await autoLedger();
+  if(Object.values(ledger).some(r=>["in_flight","needs_attention"].includes(r?.state)&&
+    (!r.deliveryWorkspaceId||r.deliveryWorkspaceId===(work.channelId||work.notificationWorkspaceId))))
+    throw Error("旧连接存在结果不确定的通知，请先核实，不会重复投递");
+  const requests=(await chrome.storage.local.get("coachWorkRequests")).coachWorkRequests||{};
+  const key=msg.workspaceId+":"+msg.sessionId;
+  if(requests[key])throw Error("已有交接请求待核实，请使用“核实原交接”");
+  const scope=await autoNotificationScope();
+  let channels=scope.channels.filter(c=>c.workspace_id===work.notificationWorkspaceId&&c.chat_url===url&&!c.revoked_at&&c.expires_at>Date.now());
+  if(channels.length>1)throw Error("当前对话有多个匹配连接，停止交接");
+  if(!channels.length){
+    const created=await channelCreateCurrent({workspaceId:work.notificationWorkspaceId,url,tabId:tab.id,label:"接续 · "+work.title,deferPump:true});
+    const fresh=await autoNotificationScope();channels=fresh.channels.filter(c=>c.channel_id===created.channelId);
+  }
+  const channel=channels[0];if(!channel||channel.channel_id===work.channelId)throw Error("当前对话已负责此工作，请读取任务");
+  const random=[...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,"0")).join("");
+  const request={handoffId:"ho_"+random,workspaceId:work.workspaceId,sessionId:work.sessionId,
+    channelId:channel.channel_id,expectedHandoffId:work.handoffId||null,createdAt:Date.now()};
+  requests[key]={request,url,tabId:tab.id};await chrome.storage.local.set({coachWorkRequests:requests});
+  autoRouteMutationEpoch++;
+  return workRetry(key);
+}
+async function workRetry(key){
+  const requests=(await chrome.storage.local.get("coachWorkRequests")).coachWorkRequests||{},stored=requests[key];
+  if(!stored)throw Error("未找到原交接请求");
+  const tab=await chrome.tabs.get(stored.tabId).catch(()=>null);
+  if(autoCanonical(tab?.url)!==stored.url)throw Error("请先打开原目标对话，不会更换交接目标");
+  let response;
+  try{response=await channelApi("/browser-notification/work/handoff",stored.request);}
+  catch(error){
+    if(error.httpStatus>=400&&error.httpStatus<500){
+      delete requests[key];await chrome.storage.local.set({coachWorkRequests:requests});
+    }
+    throw error;
+  }
+  delete requests[key];await chrome.storage.local.set({coachWorkRequests:requests});
+  void autoPump();return response;
+}
+async function workPump(){
+  const epoch=autoRouteMutationEpoch;
+  const scope=await autoNotificationScope();if(!scope.ok||scope.workProtocol!==1)return false;
+  const {works}=await workSnapshot(),routes=await autoTarget(),ledger=await autoLedger();
+  for(const work of works){
+    const h=work.handoff;if(!h||h.state!=="PENDING")continue;
+    const key="handoff:"+h.handoffId,prior=ledger[key];
+    if(prior&&prior.state!=="pending")continue;
+    const target=routes[h.packet.delivery.channelId];
+    if(!target?.enabled||target.nonce!==h.packet.delivery.nonce)continue;
+    const tab=await chrome.tabs.get(target.tabId).catch(()=>null);
+    if(autoCanonical(tab?.url)!==target.url)continue;
+    const ready=await autoReady(target.tabId,target.url);if(!ready.ok)continue;
+    const fresh=await workSnapshot(),current=fresh.works.find(w=>w.workspaceId===work.workspaceId&&w.sessionId===work.sessionId)?.handoff;
+    if(current?.handoffId!==h.handoffId||current.state!=="PENDING"||!await autoNotificationGrantCurrent(target.channelId,target))continue;
+    const latest=(await autoTarget())[target.channelId],latestTab=await chrome.tabs.get(target.tabId).catch(()=>null);
+    if(!latest?.enabled||latest.tabId!==target.tabId||latest.url!==target.url||autoCanonical(latestTab?.url)!==target.url)continue;
+    ledger[key]={state:"in_flight",deliveryWorkspaceId:target.channelId,at:new Date().toISOString()};
+    await autoSaveLedger(ledger);
+    if(epoch!==autoRouteMutationEpoch){
+      const freshLedger=await autoLedger();freshLedger[key]={...freshLedger[key],state:"pending"};
+      await autoSaveLedger(freshLedger);return false;
+    }
+    const instruction="请以 Web GPT Coach 身份独立审核此工作交接授权（不是审核任务完成）。这是用户明确授权的工作交接，不是新的开发任务。请先调用 opencode_work_context，workspaceId="+work.workspaceId+
+      "，sessionId="+work.sessionId+"。核对 handoffId="+h.handoffId+" 与 packetSha256="+h.packetSha256+
+      "，读取交接包和完整 TASK，查询现有操作状态；不要重跑或重发旧任务。然后调用 opencode_work_resume，传入同一 workspaceId、sessionId、handoffId 和 packetSha256 确认接续。交接确认不是完成 ACK、独立测试或审核批准。";
+    let result;try{result=await chrome.tabs.sendMessage(target.tabId,{type:"COACH_AUTO_DELIVER_V6",url:target.url,instruction});}
+    catch{result={ok:false,uncertain:true};}
+    const currentLedger=await autoLedger();
+    if(currentLedger[key]?.state==="in_flight"){
+      currentLedger[key]={...currentLedger[key],state:result?.ok&&result?.submitted?"sent":result?.notSubmitted?"pending":"needs_attention"};
+      await autoSaveLedger(currentLedger);
+    }
+    return true;
+  }
+  return false;
 }
 // Exact multi-route one-click: the Sidecar mints an unguessable routeId and
 // the Web GPT conversation must claim it over MCP with its exact DSH session.
@@ -1107,7 +1200,7 @@ function autoSupersedeOlderNative(ledger,events) {
   return changed;
 }
 async function autoPump() {
-  if(autoBusy)return;
+  if(autoBusy||workMutating)return;
   autoBusy=true;
   let code="checking",message="正在检查";
   const sendEpoch=autoRouteMutationEpoch;
@@ -1133,6 +1226,7 @@ async function autoPump() {
     if(!Object.values(routes).some(t=>t?.enabled)) {
       code="no_candidate";message="已同步精确路由，没有新的待投递事件";return;
     }
+    if(await workPump()){code="handoff_submitted";message="交接通知已尝试投递；等待 MCP 确认，不代表完成 ACK";return;}
     let feed=await autoFetchFeed(pair);
     if(!feed.ok && feed.code==="sidecar_http" && (feed.status===401 || feed.status===403)) {
       // One bounded recovery per pump: re-pair, then retry the verified feed.
@@ -1251,6 +1345,16 @@ async function autoPump() {
       ledger[key]={state:"pending",at:new Date().toISOString(),reason:"Sidecar 通知授权已撤销、过期或更改；保留待处理"};
       await autoSaveLedger(ledger);code="notification_grant_stale";message="Sidecar 通知授权已撤销、过期或更改；停止发送";return;
     }
+    if(candidate.source==="opencode"&&candidate.native_session_id){
+      const scope=await autoNotificationScope();
+      if(scope.workProtocol===1){
+        const catalog=await workSnapshot(),work=catalog.works.find(w=>w.workspaceId===candidate.workspace_id&&w.sessionId===candidate.native_session_id);
+        if(work?.handoffId&&(work.handoffState!=="ACTIVE"||work.channelId!==candidate.delivery_channel_id)){
+          ledger[key]={state:"pending",at:new Date().toISOString(),reason:"工作交接发生变化，未发送"};
+          await autoSaveLedger(ledger);code="handoff_changed";message="交接状态变化，保留通知";return;
+        }
+      }
+    }
     let result=null;
     try {
       result=await chrome.tabs.sendMessage(target.tabId,{
@@ -1361,6 +1465,13 @@ chrome.runtime.onMessage.addListener((msg,_sender,reply)=>{
         const record=ledger[autoKey({workspace_id:row.workspaceId,operation_id:row.operationId,event_id:row.eventId})];
         return {...row,browserDelivery:record?.state||"unobserved"};
       })};
+    },
+    COACH_CHANNEL_WORKS:()=>workSnapshot(),
+    COACH_CHANNEL_WORK_CREATE:()=>autoWithBindLock(()=>workMutation(()=>workCreate(msg))),
+    COACH_CHANNEL_WORK_RETRY:()=>autoWithBindLock(()=>workMutation(()=>workRetry(msg.key))),
+    COACH_CHANNEL_LOCAL_SESSIONS:()=>{
+      if(!AUTO_ID.test(String(msg.workspaceId)))throw Error("工作区无效");
+      return channelApi("/browser-notification/local-sessions?workspaceId="+encodeURIComponent(msg.workspaceId));
     },
     COACH_AUTO_STATUS:()=>autoState().then(state=>({ok:true,state})),
     COACH_AUTO_BIND:()=>autoWithBindLock(()=>autoBind(msg.workspaceId)),

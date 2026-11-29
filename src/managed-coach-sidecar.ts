@@ -4,7 +4,9 @@ import { safeReportOutcome } from "./coach-result-contract.js";
 import { notificationBacklog } from "./coach-notification-backlog.js";
 import { requirementProgress,requirementProjectNames } from './coach-requirements.js';
 import { COACH_DELIVERY_SQL, completionDeliveryType } from "./coach-review-events.js";
-import {DELIVERY_ROUTE_SQL,installDeliveryRouteValidator,deliveryRouteValid} from "./coach-delivery-route.js";
+import {DELIVERY_ROUTE_SQL,EFFECTIVE_DELIVERY_SQL,installDeliveryRouteValidator,deliveryRouteValid} from "./coach-delivery-route.js";
+import {initializeWorkHandoffs,workCatalog,createWorkHandoff,currentHandoff,handoffView,projectedWorkDelivery} from "./coach-work-handoffs.js";
+import {OpenCodeSessionAdapter} from "./opencode-session-adapter.js";
 import {initializeNotificationChannels,listNotificationChannels,createNotificationChannel,revokeNotificationChannel,restoreNotificationChannelTab,channelIdSchema} from "./coach-notification-channels.js";
 import {channelTasks} from "./coach-channel-tasks.js";
 import { createHash, timingSafeEqual, randomBytes, randomUUID } from "node:crypto";
@@ -330,6 +332,7 @@ export class ManagedCoachSidecar {
           "revoked_at TEXT,source TEXT NOT NULL CHECK(source='paired_chrome_extension'),"+
            "permission TEXT NOT NULL CHECK(permission='review_notification_only'))");
         initializeNotificationChannels(receiptDb);
+        initializeWorkHandoffs(receiptDb);
         installDeliveryRouteValidator(database,receiptDb);
       }
       const token = input.pairingToken?Buffer.from(input.pairingToken,"base64url"):
@@ -422,7 +425,7 @@ export class ManagedCoachSidecar {
         }catch{/* Unknown metadata never invents a directory or expands scope. */}finally{reader?.close();}
       }
       return send(res,200,{ok:true,workspaceIds,grants,projectNames,
-        projects,channels:entry.receiptDb?listNotificationChannels(entry.receiptDb,workspaceIds):[],channelProtocol:1},cors);
+        projects,channels:entry.receiptDb?listNotificationChannels(entry.receiptDb,workspaceIds):[],channelProtocol:1,workProtocol:1},cors);
     }
     if(req.method==="POST"&&["/browser-notification/channels/create","/browser-notification/channels/revoke","/browser-notification/channels/restore-tab"].includes(req.url??"")){
       if(!entry.pairedExtensionId||origin!==`chrome-extension://${entry.pairedExtensionId}`)
@@ -430,6 +433,55 @@ export class ManagedCoachSidecar {
       if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
       if(!entry.receiptDb)return send(res,503,{error:"channel store unavailable"},cors);
       void this.handleChannelMutation(entry,req,res,cors);return;
+    }
+    if(req.url==="/browser-notification/work"||req.url==="/browser-notification/work/handoff"){
+      if(!entry.pairedExtensionId||(origin!==undefined&&origin!==`chrome-extension://${entry.pairedExtensionId}`))
+        return send(res,403,{error:"paired extension required"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      if(!entry.receiptDb||!this.nativeEventDatabasePath)return send(res,503,{error:"work store unavailable"},cors);
+      res.setHeader("cache-control","no-store");
+      if(req.url==="/browser-notification/work"&&req.method==="GET"){
+        try{
+          const works=workCatalog(entry.database,entry.receiptDb,this.scopeFor(entry));
+          return send(res,200,{ok:true,readOnly:true,works:works.map(w=>({...w,
+            handoff:w.handoffId?handoffView(currentHandoff(entry.receiptDb!,w.workspaceId,w.sessionId!)!):null}))},cors);
+        }catch{return send(res,503,{error:"work catalog unavailable"},cors);}
+      }
+      if(req.method!=="POST"||req.url!=="/browser-notification/work/handoff")return send(res,405,{error:"method not allowed"},cors);
+      if(origin!==`chrome-extension://${entry.pairedExtensionId}`)return send(res,403,{error:"explicit extension consent required"},cors);
+      void (async()=>{
+        try{
+          if(req.headers["content-type"]!=="application/json")return send(res,415,{error:"invalid content type"},cors);
+          let raw="";for await(const part of req){raw+=part.toString("utf8");if(Buffer.byteLength(raw)>2048)return send(res,413,{error:"request too large"},cors);}
+          const handoff=createWorkHandoff(entry.database,entry.receiptDb!,JSON.parse(raw),this.scopeFor(entry));
+          return send(res,200,{ok:true,handoff},cors);
+        }catch(error){
+          const code=error instanceof Error&&/^WORK_[A-Z_]+$/.test(error.message)?error.message:"WORK_REQUEST_INVALID";
+          return send(res,code.includes("STALE")||code.includes("CONFLICT")?409:400,{error:code},cors);
+        }
+      })();return;
+    }
+    if(req.method==="GET"&&req.url?.startsWith("/browser-notification/local-sessions?")){
+      if(!entry.pairedExtensionId||(origin!==undefined&&origin!==`chrome-extension://${entry.pairedExtensionId}`))
+        return send(res,403,{error:"paired extension required"},cors);
+      if(!tokenMatches(entry.token,req.headers.authorization))return send(res,401,{error:"unauthorized"},cors);
+      const url=new URL(req.url,"http://127.0.0.1"),workspaceId=url.searchParams.get("workspaceId");
+      if([...url.searchParams.keys()].join(",")!=="workspaceId"||!workspaceId||!this.scopeFor(entry).includes(workspaceId))
+        return send(res,403,{error:"explicit approved workspace required"},cors);
+      res.setHeader("cache-control","no-store");
+      void (async()=>{
+        let reader:Database.Database|undefined;
+        try{
+          const path=join(dirname(entry.database.name),"devspace.sqlite");
+          if(!existsSync(path)||lstatSync(path).isSymbolicLink()||realpathSync(path)!==path)throw Error("WORK_SCOPE_FORBIDDEN");
+          reader=new Database(path,{readonly:true,fileMustExist:true});
+          const row=reader.prepare("SELECT root FROM workspace_sessions WHERE id=? AND lifecycle_state='active'").get(workspaceId) as {root:string}|undefined;
+          if(!row||realpathSync(row.root)!==row.root||!lstatSync(row.root).isDirectory())throw Error("WORK_SCOPE_FORBIDDEN");
+          const result=await OpenCodeSessionAdapter.listLocalSessions({directory:row.root,baseUrl:process.env.DEVSPACE_OPENCODE_TEST_BASE_URL??"http://127.0.0.1:49374"});
+          return send(res,200,{ok:true,workspaceId,...result},cors);
+        }catch{return send(res,503,{error:"local sessions unavailable; no session adopted"},cors);}
+        finally{reader?.close();}
+      })();return;
     }
     if(req.method==="GET"&&req.url?.startsWith("/browser-notification/channel-tasks?")){
       if(!entry.pairedExtensionId)return send(res,403,{error:"paired extension required"},cors);
@@ -572,7 +624,7 @@ export class ManagedCoachSidecar {
       if(hasRoutes)installDeliveryRouteValidator(entry.database,entry.receiptDb);
       // The event identity ALWAYS remains the execution origin. Only the
       // delivery selector uses the separately claimed immutable grant.
-      const deliveryScope=hasRoutes?"coalesce(json_extract(p.packet_json,'$.delivery.workspaceId'),e.workspace_id)":"e.workspace_id";
+      const deliveryScope=hasRoutes?"coalesce(json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.workspaceId'),e.workspace_id)":"e.workspace_id";
       const validRoute=hasRoutes?" AND "+DELIVERY_ROUTE_SQL+" ":"";
 
       // Archived historical reviews are terminal for delivery exactly like a
@@ -649,8 +701,9 @@ export class ManagedCoachSidecar {
                 packet.operationId===row.operation_id && packet.workspaceId===row.workspace_id &&
                 /^NOTIFICATION_SMOKE_TEST_[A-Za-z0-9_-]{1,80}$/.test(row.operation_id))
                notificationTestFields={notification_test:"DEVSPACE_NOTIFICATION_SMOKE_V1"};
-              if(packet.delivery)deliveryFields={delivery_workspace_id:packet.delivery.workspaceId,delivery_nonce:packet.delivery.nonce,
-                ...(packet.delivery.channelId?{delivery_channel_id:packet.delivery.channelId,delivery_consent_revision:packet.delivery.consentRevision}:{})};
+               const effective=projectedWorkDelivery(entry.receiptDb,packet);
+               if(effective)deliveryFields={delivery_workspace_id:effective.workspaceId,delivery_nonce:effective.nonce,
+                 ...(effective.channelId?{delivery_channel_id:effective.channelId,delivery_consent_revision:effective.consentRevision}:{})};
               if(packet.source==="opencode")deliveryFields={...deliveryFields,source:"opencode",native_session_id:packet.sessionId,
                 native_send_tool:packet.sendTool??"opencode_test_session_send",evidence_sha256:evidence.evidence_sha256};
           }
@@ -1168,7 +1221,8 @@ export class ManagedCoachSidecar {
         const {evidenceSha256,...packet}=JSON.parse(row.packet_json);
         if(evidenceSha256!==row.evidence_sha256||createHash("sha256").update(JSON.stringify(packet)).digest("hex")!==evidenceSha256)return false;
         if(packet.delivery){
-          return deliveryRouteValid(entry.database,packet.delivery,entry.receiptDb) && (entry.authorizedWorkspaceIds??[entry.workspaceId]).includes(packet.delivery.workspaceId);
+           const effective=projectedWorkDelivery(entry.receiptDb,packet);
+           return deliveryRouteValid(entry.database,effective,entry.receiptDb) && (entry.authorizedWorkspaceIds??[entry.workspaceId]).includes(effective.workspaceId);
         }
       }
       return (entry.authorizedWorkspaceIds??[entry.workspaceId]).includes(workspaceId);

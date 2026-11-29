@@ -13,6 +13,7 @@ import {isPathInsideRoot} from '../roots.js';
 import {configuredOpenCodeTarget,openCodeSendInput} from '../opencode-session-contract.js';
 import {checkReport} from '../coach-result-contract.js';
 import {captureCodexFingerprint,assertCodexFingerprintCapacity} from '../codex-agent-runner.js';
+import {handoffId} from '../coach-work-handoffs.js';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 export const managedOpenCodeEnabled=()=>process.env.DEVSPACE_OPENCODE_TASK_SESSIONS==="true";
@@ -20,6 +21,33 @@ export const managedOpenCodeEnabled=()=>process.env.DEVSPACE_OPENCODE_TASK_SESSI
 /** Explicitly enabled task workflow; no legacy global pin is repointed. */
 export function registerManagedOpenCodeTools(server:McpServer,ctx:ServerContext):void{
   if(!managedOpenCodeEnabled())return;
+  registerAppTool(server,"opencode_work_context",{
+    title:"Read existing OpenCode work and its handover package",
+    description:"Read-only existing managed work in an exact open execution workspace. Reuse original Session and task, never redispatch accepted operations. A handover package is local operator consent, NOT platform chat identity, completion ACK or review approval.",
+    inputSchema:{workspaceId:id,sessionId:id.optional()},outputSchema:resultOutputSchema({works:z.unknown()}),
+    _meta:{},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({workspaceId,sessionId})=>{
+    const workspace=ctx.workspaces.getWorkspace(workspaceId),root=await realpath(workspace.root);
+    await assertManagedDirectory(ctx,root);
+    const works=ctx.coachReviewEvents.openCodeWorks([workspaceId]).filter(w=>w.workspaceId===workspaceId&&w.directory===root&&(!sessionId||w.sessionId===sessionId))
+      .map(w=>({...w,handoff:ctx.coachReviewEvents.workHandoff(workspaceId,w.sessionId!)}));
+    return {content:[textBlock("Existing work only. Read its full TASK and current operation receipts; do not launch a duplicate task.")],structuredContent:{result:"ok",works}};
+  });
+  if(!ctx.config.readOnly)registerAppTool(server,"opencode_work_resume",{
+    title:"Confirm receipt of an explicitly authorized work handover",
+    description:"After reading opencode_work_context and the full frozen TASK, confirm the exact handover package SHA. Enables its user-selected notification destination without sending any native instruction, ACK or review. This is an OAuth operator workflow receipt, not verified ChatGPT conversation ownership.",
+    inputSchema:{workspaceId:id,sessionId:id,handoffId,packetSha256:z.string().regex(/^[a-f0-9]{64}$/)},
+    outputSchema:resultOutputSchema({handoff:z.unknown()}),_meta:{},
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },async({workspaceId,sessionId,handoffId,packetSha256})=>{
+    const workspace=ctx.workspaces.getWorkspace(workspaceId);
+    const binding=ctx.coachReviewEvents.managedOpenCodeSessionById(workspaceId,sessionId);
+    if(!binding||binding.state!=="READY"||await realpath(workspace.root)!==binding.binding.directory)throw Error("WORK_SCOPE_FORBIDDEN");
+    await assertManagedDirectory(ctx,binding.binding.directory);
+    const handoff=ctx.coachReviewEvents.confirmWorkHandoff(workspaceId,sessionId,handoffId,packetSha256);
+    if(!handoff)throw Error("WORK_HANDOFF_UNAVAILABLE");
+    return {content:[textBlock("Work handover receipt confirmed; no native prompt sent and no completion/review approved.")],structuredContent:{result:"ok",handoff}};
+  });
   registerAppTool(server,"opencode_task_channels",{
     title:"List explicitly authorized notification channels for one workspace",
     description:"Read-only discovery of active paired-extension channels for the exact open workspace. No automatic selection by recency, binding, renewal or owner authority. Match the intended exact ChatGPT URL, then call opencode_task_delivery with workspaceId and channelId. Multiple matching channels are ambiguity: stop and ask the user.",
@@ -58,15 +86,19 @@ export function registerManagedOpenCodeTools(server:McpServer,ctx:ServerContext)
     const acceptedSessionId=accepted?.workspaceId===workspaceId&&accepted.directory===row.binding.directory&&
       /^ses_[A-Za-z0-9]+$/.test(accepted.sessionId??"")?accepted.sessionId:null;
     if(row.session_id&&acceptedSessionId&&row.session_id!==acceptedSessionId)throw Error("OPENCODE_SESSION_ACCEPTANCE_SCOPE");
-    let deliveryValid=false;
-    try{ctx.coachReviewEvents.assertDeliveryRoute(row.binding.delivery);deliveryValid=true;}catch{/* Report only; never restore expired grants. */}
+    let deliveryValid=false,currentDelivery;
+    try{
+      currentDelivery=row.session_id?ctx.coachReviewEvents.effectiveOpenCodeDelivery(workspaceId,row.session_id,row.binding.delivery):row.binding.delivery;
+      ctx.coachReviewEvents.assertDeliveryRoute(currentDelivery!);deliveryValid=true;
+    }catch{/* Report only; never restore expired grants or unconfirmed handovers. */}
     const recovery=row.state==="READY"&&operation.status==="succeeded"?"BOUND_DO_NOT_CREATE_ANOTHER_SESSION":
       acceptedSessionId?"REPLAY_EXACT_CREATE_TO_RECONCILE":
       operation.status==="failed"?"FAILED_BEFORE_CREATE_REQUIRES_OPERATOR_RECONCILIATION":"UNCERTAIN_DO_NOT_CREATE_OR_ADOPT";
     return {content:[textBlock("Persisted task Session status only; no native request or consent change.")],
       structuredContent:{result:"ok",binding:{
         ...row.binding,sessionId:row.session_id,acceptedSessionId,state:row.state,
-        registryStatus:operation.status,registryPhase:operation.phase,deliveryValid,recovery,
+         registryStatus:operation.status,registryPhase:operation.phase,deliveryValid,recovery,
+         currentDelivery:currentDelivery??null,handoff:row.session_id?ctx.coachReviewEvents.workHandoff(workspaceId,row.session_id)??null:null,
         ownerIdentityVerified:false,tuiVisibility:"NOT_VERIFIED",
       }}};
   });
@@ -217,7 +249,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
     },async({workspaceId,sessionId,operationId,text,task,stageId,delivery,parentOperationId})=>{
      if(ctx.config.readOnly)throw new Error('OPENCODE_SEND_READ_ONLY');
     const binding=await target(workspaceId,sessionId);
-    if(managed&&(canonicalizeJson(binding.task)!==canonicalizeJson(task)||canonicalizeJson(binding.delivery)!==canonicalizeJson(delivery)))
+    if(managed&&(canonicalizeJson(binding.task)!==canonicalizeJson(task)||canonicalizeJson(ctx.coachReviewEvents.effectiveOpenCodeDelivery(workspaceId,sessionId,binding.delivery))!==canonicalizeJson(delivery)))
       throw Error("OPENCODE_TASK_SESSION_SCOPE_MISMATCH");
      if(!text.trim())throw new Error("OPENCODE_PROMPT_EMPTY");
      if((delivery||parentOperationId)&&!task)throw new Error("OPENCODE_DELIVERY_FROZEN_TASK_REQUIRED");
@@ -269,7 +301,7 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
              throw new Error("OPENCODE_REWORK_PARENT_NOT_VERIFIED");
            if(parent.binding.sessionId!==sessionId||parent.binding.directory!==authorizedRoot||
               canonicalizeJson(parent.binding.task)!==canonicalizeJson(task)||parent.binding.stageId!==stageId||
-              canonicalizeJson(parent.binding.delivery)!==canonicalizeJson(delivery)||
+               canonicalizeJson(ctx.coachReviewEvents.effectiveOpenCodeDelivery(workspaceId,sessionId,parent.binding.delivery))!==canonicalizeJson(delivery)||
               canonicalizeJson(packet.model)!==canonicalizeJson(preflightIdentity.model)||
              (parent.binding.agent&&parent.binding.agent!==preflightIdentity.agent))
              throw new Error("OPENCODE_REWORK_SCOPE_MISMATCH");
@@ -285,7 +317,9 @@ export function registerOpenCodeSessionTestTool(server:McpServer,ctx:ServerConte
               throw Error("OPENCODE_TASK_SESSION_SELECTION_CHANGED");
             verifyTask(workspace.root,workspaceId,task);
           }
-         if(delivery)ctx.coachReviewEvents.assertDeliveryRoute(delivery);
+          if(delivery)ctx.coachReviewEvents.assertDeliveryRoute(delivery);
+          if(managed&&canonicalizeJson(ctx.coachReviewEvents.effectiveOpenCodeDelivery(workspaceId,sessionId,binding.delivery))!==canonicalizeJson(delivery))
+            throw Error("OPENCODE_WORK_HANDOFF_CHANGED");
         const start=ctx.operations.recordStart(operationId,{workspaceId,toolName:sendTool,requestHash});
       // Defend against concurrent calls even though normal MCP clients serialize
       // one tool call at a time. Never proceed on any non-new registry outcome.

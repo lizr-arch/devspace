@@ -15,7 +15,8 @@ import {freezeTask,sha256} from './coach-task-contract.js';
 import {OpenCodeSessionAdapter} from './opencode-session-adapter.js';
 import {registerManagedOpenCodeTools,startOpenCodeSessionRecovery} from './server/tools-opencode-session.js';
 import type {ServerContext} from './server/server-types.js';
-import {initializeNotificationChannels,createNotificationChannel} from './coach-notification-channels.js';
+import {initializeNotificationChannels,createNotificationChannel,channelDelivery} from './coach-notification-channels.js';
+import {initializeWorkHandoffs,createWorkHandoff} from './coach-work-handoffs.js';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'managed-opencode-'))),workspace=join(root,'project');mkdirSync(workspace);
 const ws='ws_managed',sessionId='ses_managedfixture',model={providerID:'openai',id:'fixture',variant:'default'};
@@ -165,10 +166,24 @@ try{
  const review={workspaceId:ws,workspaceRoot:workspace,operationId:'send-one',eventId:native.event_id!,evidenceSha256:packet.evidenceSha256,decision:'REWORK' as const};
  // Fixture-only receiving turn; this must never be used as live wakeup proof.
  events.recordWebGptTurnAck(review);
- await new CoachReviewGate({events,tasks:{} as any}).submit(review);
- completed=false;
- assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
- assert.equal((await send('rework-one',{parentOperationId:'send-one'})).isError??false,false);assert.equal(posts,2);
+  await new CoachReviewGate({events,tasks:{} as any}).submit(review);
+  // Explicit fixture-only browser handover; no real receiving-turn claim.
+  initializeWorkHandoffs(receipts);
+  const eventReader=new Database(events.path,{readonly:true});
+  let handoff;
+  try{handoff=createWorkHandoff(eventReader,receipts,{handoffId:'ho_'+'c'.repeat(32),workspaceId:ws,sessionId,
+    channelId:channel.channel_id,expectedHandoffId:null,createdAt:Date.now()},[delivery.workspaceId]);}
+  finally{eventReader.close();}
+  assert.equal((await send('pending-handover')).isError,true);assert.equal(posts,1);
+  const context=await client.callTool({name:'opencode_work_context',arguments:{workspaceId:ws,sessionId}});
+  assert.equal((context.structuredContent as any).works[0].handoff.packetSha256,handoff.packetSha256);
+  assert.equal((await client.callTool({name:'opencode_work_resume',arguments:{workspaceId:ws,sessionId,handoffId:handoff.handoffId,packetSha256:'0'.repeat(64)}})).isError,true);
+  assert.equal((await client.callTool({name:'opencode_work_resume',arguments:{workspaceId:ws,sessionId,handoffId:handoff.handoffId,packetSha256:handoff.packetSha256}})).isError??false,false);
+  assert.equal((await send('old-destination')).isError,true);assert.equal(posts,1,'old delivery cannot dispatch after transfer');
+  const resumedDelivery=channelDelivery(channel);
+  completed=false;
+  assert.equal((await send('rework-one',{parentOperationId:'send-one',delivery:resumedDelivery})).isError??false,false);assert.equal(posts,2);
+  assert.equal((await send('rework-one',{parentOperationId:'send-one',delivery:resumedDelivery})).isError??false,false);assert.equal(posts,2);
   assistantModel={...model,id:'wrong-assistant-model'};completed=true;
   await until(()=>events.getOpenCodeTask(ws,'rework-one')?.settlementDiagnostic?.lastCode==='OPENCODE_TASK_MODEL_MISMATCH');
   assert.equal(events.getOpenCodeTask(ws,'rework-one')!.event_id,null,'wrong final model cannot create evidence');
@@ -209,7 +224,7 @@ try{
  const ro=new McpServer({name:'managed-ro',version:'1'}),rc=new Client({name:'managed-ro-client',version:'1'});
  registerManagedOpenCodeTools(ro,{...ctx,config:{...ctx.config,readOnly:true}} as ServerContext);
  const [ra,rb]=InMemoryTransport.createLinkedPair();await ro.connect(rb);await rc.connect(ra);
- assert.deepEqual((await rc.listTools()).tools.map(t=>t.name).sort(),['opencode_task_channels','opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status']);
+  assert.deepEqual((await rc.listTools()).tools.map(t=>t.name).sort(),['opencode_task_channels','opencode_task_delivery','opencode_task_session_observe','opencode_task_session_status','opencode_work_context']);
  await rc.close();await ro.close();
  console.log('OPENCODE_MANAGED_PASS: isolated MCP create/reconcile/replay/send/restart, selection and namespace/expiry enforcement. NOT live acceptance.');
 }finally{

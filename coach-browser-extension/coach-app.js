@@ -2,6 +2,7 @@
 "use strict";
 const $=id=>document.getElementById(id),UI=globalThis.CoachUI;
 let snapshot=null,selected="",step=0,wizardTarget=null,wizardProject="",busy=false,tasks=[],view="home",taskChannel="",online=false;
+let workState=null;
 const send=(type,data={})=>chrome.runtime.sendMessage({type,...data});
 function el(tag,text,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;}
 function feedback(text,error=false){$("feedback").hidden=!text;$("feedback").textContent=text;$("feedback").dataset.error=String(error);}
@@ -12,7 +13,7 @@ async function run(fn){
   finally{busy=false;document.querySelectorAll("button").forEach(b=>{b.disabled=false;});
     if(snapshot){renderHome();renderConnections();}if(step)renderWizard();}
 }
-function show(id){view=id;for(const x of ["home","wizard","tasks-view","connections-view","settings-view"])$(x).hidden=x!==id;
+function show(id){view=id;for(const x of ["home","wizard","work-view","tasks-view","connections-view","settings-view"])$(x).hidden=x!==id;
   for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-current",b.dataset.view===id?"page":"false");}
 function details(fields){const dl=el("dl");for(const [key,value] of fields){dl.append(el("dt",key),el("dd",String(value??"—")));}return dl;}
 function routeFor(c){return snapshot?.state?.routes?.find(r=>r.channelId===c.channel_id);}
@@ -33,7 +34,8 @@ function renderHome(){
   $("home-primary").replaceChildren(action(current.length?"查看任务":"连接当前对话",async()=>{
     if(current.length){show("tasks-view");await loadTasks();}else startWizard();
   },"primary"));
-  $("home-primary").firstChild.disabled=!online||!snapshot?.current?.url||(!current.length&&snapshot.channelProtocol!==1);
+   $("home-primary").firstChild.disabled=!online||!snapshot?.current?.url||(!current.length&&snapshot.channelProtocol!==1);
+   $("home-primary").append(action("继续已有工作 / 选择本地对话",async()=>{show("work-view");await loadWork();}));
   const recent=taskChannel===selected?tasks[0]:null;
   $("latest-task").hidden=!recent;
   if(recent){const labels=UI.taskLabels(recent);$("latest-task").replaceChildren(el("h2",recent.title),el("p",labels.execution+" · "+labels.review),el("p",labels.ack,"muted"));}
@@ -129,12 +131,71 @@ function renderTasks(){
   const box=$("task-list");box.replaceChildren();
   for(const t of tasks.filter(t=>UI.taskMatches(t,$("task-filter").value))){
     const labels=UI.taskLabels(t),card=el("article",undefined,"card");card.append(el("h2",t.title),el("p",labels.execution+" · "+labels.review,"tag"));
+    if(t.replaced)card.append(el("p","已被新对话接替：此处保留历史记录，不再负责接续。","muted"));
+    else if(t.handoffState==="PENDING")card.append(el("p","交接待确认：原生任务继续，暂不发送新通知或新指令。","muted"));
     card.append(details([["执行",labels.execution],["通知",labels.notification],["Web GPT 回合",labels.ack],["独立测试",labels.test],["审核",labels.review]]));
     const tech=el("details");tech.append(el("summary","任务身份"),details([["操作",t.operationId],["来源",t.source],["事件",t.eventId],["Session",t.sessionId]]));card.append(tech);box.append(card);
   }if(!box.childNodes.length)box.append(el("p","此筛选下暂无任务。创建连接不会自动派发任务。","muted"));
 }
 for(const b of document.querySelectorAll("[data-view]"))b.addEventListener("click",()=>run(async()=>{
-  step=0;show(b.dataset.view);if(view==="tasks-view")await loadTasks();
+  step=0;show(b.dataset.view);if(view==="tasks-view")await loadTasks();if(view==="work-view")await loadWork();
+}));
+async function loadWork(){
+  const result=await send("COACH_CHANNEL_WORKS");if(!result?.ok)throw Error(result?.error||"工作列表不可用");
+  workState=result;renderWork();
+  const select=$("local-project"),prior=select.value;select.replaceChildren(el("option","请选择已批准的工作区"));select.firstChild.value="";
+  for(const ws of snapshot.workspaceIds){const o=el("option",UI.projectName(snapshot,ws));o.value=ws;select.append(o);}select.value=prior;
+}
+function renderWork(){
+  const box=$("work-list");box.replaceChildren();
+  for(const w of workState?.works||[]){
+    if(![w.title,w.directory,w.sessionId].join(" ").toLowerCase().includes($("work-search").value.toLowerCase()))continue;
+    const target=(snapshot.channels||[]).find(c=>c.channel_id===w.channelId);
+    const mine=target?.chat_url===snapshot.current?.url;
+    const card=el("article",undefined,"card");
+    const status=w.handoffState==="PENDING"?
+      (w.handoffDelivery==="needs_attention"||w.handoffDelivery==="in_flight"?"交接消息结果待核实，禁止自动重发":
+        w.handoffDelivery==="sent"?"已提交交接消息，等待新对话读取确认":"等待发送交接消息"):
+      mine?"当前对话负责":w.handoffState==="ACTIVE"?"已在其他对话接续":"可接续";
+    card.append(el("h2",w.title),el("p",status,"tag"),el("p",w.directory,"muted"));
+    card.append(details([["本地会话",w.sessionId],["原任务数量（最多 20 条）",w.tasks.length],["通知目标",target?.chat_url||"原有通知授权"]]));
+    for(const t of w.tasks)card.append(el("p",t.operationId+" · "+t.state+(t.eventId?" · event "+t.eventId:" · 尚无完成事件"),"footnote"));
+    if(w.handoff){const info=el("details");info.append(el("summary","交接信息（不是完成 ACK 或审核）"),
+      details([["交接编号",w.handoff.handoffId],["交接包 SHA-256",w.handoff.packetSha256],["确认时间",w.handoff.confirmedAt]]));card.append(info);}
+    const pending=workState.pendingRequests?.[w.workspaceId+":"+w.sessionId];
+    if(pending)card.append(action("核实原交接",async()=>{
+      const result=await send("COACH_CHANNEL_WORK_RETRY",{key:w.workspaceId+":"+w.sessionId});
+      if(!result?.ok)throw Error(result?.error);await refresh();await loadWork();
+    }));
+    else if(!mine)card.append(action("在当前对话继续",async()=>{
+      if(!snapshot.current?.url)throw Error("请先打开新的 ChatGPT 对话");
+      if(!confirm("接替「"+w.title+"」？\n从："+(target?.chat_url||"原通知对话")+"\n到："+snapshot.current.url+
+        "\n保留原代码、任务和 OpenCode 会话，不重发指令。会创建当前对话的通知授权并发送一条交接消息。"+
+        "\n新对话确认前暂停此会话的新通知和新指令。原聊天、证据和其他会话不变。"))return;
+      const result=await send("COACH_CHANNEL_WORK_CREATE",{workspaceId:w.workspaceId,sessionId:w.sessionId,
+        expectedHandoffId:w.handoffId,url:snapshot.current.url,tabId:snapshot.current.tabId});
+      if(!result?.ok)throw Error(result?.error);await refresh();await loadWork();
+      feedback("交接已登记，等待新对话读取并确认。未重跑任务，未写入完成 ACK。");
+    },"primary"));
+    box.append(card);
+  }
+  if(!box.childNodes.length)box.append(el("p","已批准范围内暂无托管工作。可以在下面只读查找本地会话；不会自动创建新任务。","muted"));
+}
+$("refresh-work").addEventListener("click",()=>run(async()=>{await refresh();await loadWork();}));
+$("work-search").addEventListener("input",()=>{renderWork();for(const c of $("local-list").children)c.hidden=!c.textContent.toLowerCase().includes($("work-search").value.toLowerCase());});
+$("load-local").addEventListener("click",()=>run(async()=>{
+  const workspaceId=$("local-project").value;if(!workspaceId)throw Error("请明确选择工作区");
+  const result=await send("COACH_CHANNEL_LOCAL_SESSIONS",{workspaceId});
+  if(!result?.ok)throw Error(result?.error);
+  const box=$("local-list");box.replaceChildren();
+  for(const s of result.sessions||[]){
+    const managed=workState?.works.find(w=>w.sessionId===s.sessionId&&w.directory===s.directory);
+    const card=el("article",undefined,"card");card.append(el("h2",s.title),el("p",managed?"已托管：可在上方接续":"未托管：仅查看，不派发","tag"),
+      details([["会话",s.sessionId],["目录",s.directory],["模型",s.model?s.model.providerID+"/"+s.model.id:"未知"],["原生结果",s.outcome]]));
+    if(managed)card.append(action("定位已有工作",async()=>{renderWork();$("work-list").scrollIntoView();}));
+    box.append(card);
+  }
+  if(!box.childNodes.length)box.append(el("p","所选目录没有可显示的本地会话。","muted"));
 }));
 $("wizard-back").addEventListener("click",()=>{if(step===1){step=0;show("home");}else{step--;renderWizard();}});
 $("wizard-next").addEventListener("click",()=>run(async()=>{

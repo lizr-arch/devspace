@@ -73,6 +73,13 @@ try{
         sessionId:"ses_fixture",eventId:1,execution:"COMPLETED",notification:"DOM_SUBMITTED",acknowledgedAt:null,testedAt:null,review:"PENDING"}]};
       if(m.type==="COACH_AUTO_PAUSE"||m.type==="COACH_AUTO_ENABLE"){f.routes[0].enabled=m.type==="COACH_AUTO_ENABLE";return {ok:true};}
       if(m.type==="COACH_CHANNEL_REVOKE"){f.channels[0].revoked_at="fixture";f.routes=[];return {ok:true};}
+      if(m.type==="COACH_CHANNEL_WORKS")return {ok:true,pendingRequests:{},works:[{
+        workspaceId:"ws_project",sessionId:"ses_existing",title:"已有地形工作",directory:"/approved/TriaRegna",
+        notificationWorkspaceId:"ws_project",channelId:"old_channel",handoffId:null,handoffState:null,
+        tasks:[{operationId:"already-accepted",state:"RUNNING",eventId:null}]}]};
+      if(m.type==="COACH_CHANNEL_LOCAL_SESSIONS")return {ok:true,sessions:[
+        {sessionId:"ses_existing",title:"已有地形工作",directory:"/approved/TriaRegna",outcome:"unknown"},
+        {sessionId:"ses_unmanaged",title:"本地未托管对话",directory:"/approved/TriaRegna",outcome:"succeeded"}]};
       return {ok:true};
     }}};
   `;
@@ -102,6 +109,16 @@ try{
   await click("#connection-list button");await until("document.querySelector('#connection-list').textContent.includes('通知已暂停')");
   await click('[data-view="settings-view"]');await until("!document.querySelector('#settings-view').hidden");
   await capture("08-settings");
+  await click('[data-view="work-view"]');await until("document.querySelector('#work-list').textContent.includes('已有地形工作')");
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.type==='COACH_CHANNEL_WORK_CREATE').length"),0,"listing is not takeover consent");
+  await capture("11-existing-work");
+  await evaluate("document.querySelector('#work-search').value='not-found';document.querySelector('#work-search').dispatchEvent(new Event('input'))");
+  assert(!(await evaluate("document.querySelector('#work-list').textContent")).includes("已有地形工作"));
+  await evaluate("document.querySelector('#work-search').value='';document.querySelector('#work-search').dispatchEvent(new Event('input'));document.querySelector('#local-project').value='ws_project';document.querySelector('#work-view details').open=true");
+  await click("#load-local");await until("document.querySelector('#local-list').textContent.includes('未托管')");
+  assert(!(await evaluate("document.querySelector('#local-list').textContent")).includes("纳管并派发"));
+  await capture("12-local-conversations");
+  await click('[data-view="settings-view"]');
   await evaluate("fixture.offline=true");await click("#refresh-state");
   await until("document.querySelector('#service').textContent.includes('不可用')");
   await click('[data-view="home"]');assert(await evaluate("document.querySelector('#home-primary button').disabled"));
@@ -113,9 +130,9 @@ try{
   await command("Emulation.setDeviceMetricsOverride",{width:720,height:900,deviceScaleFactor:1,mobile:false});
   await capture("10-wide-non-chat");
   assert.deepEqual(errors,[],"uncaught browser errors");
-  const result={status:"HEADLESS_CHROMIUM_UI_PASS",screenshots:10,widths:[380,720],uncaughtErrors:errors.length,
+   const result={status:"HEADLESS_CHROMIUM_UI_PASS",screenshots:12,widths:[380,720],uncaughtErrors:errors.length,
     checks:["wizard has no pre-consent mutation","exact project URL preserved","one explicit create","task DOM/ACK/test/review separated",
-      "pause state","offline blocks main action","non-chat blocks connect","no horizontal overflow"],
+       "pause state","offline blocks main action","non-chat blocks connect","no horizontal overflow","existing work search without takeover","unmanaged conversations read-only"],
     boundary:"Real Chromium DOM/layout; chrome runtime/API fixture only. Not a real extension install, ChatGPT wakeup or task review."};
   await writeFile(join(evidence,"browser-result.json"),JSON.stringify(result,null,2)+"\n");console.log(JSON.stringify({...result,evidence},null,2));
 }finally{

@@ -3,6 +3,7 @@ import {deliveryRouteValid,installDeliveryRouteValidator,notificationDelivery,no
 import {initializeManagedOpenCodeSessions,readManagedOpenCodeSession,managedOpenCodeSessionById,managedOpenCodeSessionByTask,beginManagedOpenCodeSession,acceptManagedOpenCodeSession,markManagedOpenCodeSessionUncertain,type ManagedOpenCodeBinding} from "./opencode-managed-sessions.js";
 import type {TaskReference} from "./coach-task-contract.js";
 import {initializeOpenCodeTasks,beginOpenCodeTask,readOpenCodeTask,acceptOpenCodeTask,finishOpenCodeTask,markOpenCodeTaskRunning,markOpenCodeTaskUncertain,type OpenCodeTaskBinding} from './opencode-task-progress.js';
+import {effectiveStoredDelivery,withWorkReceipts,currentHandoff,handoffView,confirmWorkHandoff,workCatalog} from './coach-work-handoffs.js';
 import {initializeRequirements,createRequirement,changeRequirement,requirementProgress,linkRequirementRun} from './coach-requirements.js';
 /** Native DevSpace coach event store; no project-local experiment DB. */
 import { chmodSync, mkdirSync, realpathSync, statSync } from "node:fs";
@@ -239,6 +240,16 @@ export class CoachReviewEventStore {
   markManagedOpenCodeSessionUncertain(workspaceId:string,operationId:string){return markManagedOpenCodeSessionUncertain(this.db,workspaceId,operationId);}
   notificationDelivery(workspaceId:string,channelId?:string){return notificationDelivery(this.db,workspaceId,channelId);}
   notificationChannels(workspaceId:string){return notificationChannels(this.db,workspaceId);}
+  effectiveOpenCodeDelivery(workspaceId:string,sessionId:string,delivery:import('./coach-delivery-route.js').CoachDelivery|undefined){
+    return effectiveStoredDelivery(this.db,workspaceId,sessionId,delivery);
+  }
+  openCodeWorks(scopes:string[]){return withWorkReceipts(this.db,r=>workCatalog(this.db,r,scopes),[]);}
+  workHandoff(workspaceId:string,sessionId:string){
+    return withWorkReceipts(this.db,r=>{const row=currentHandoff(r,workspaceId,sessionId);return row?handoffView(row):undefined;},undefined);
+  }
+  confirmWorkHandoff(workspaceId:string,sessionId:string,id:string,sha:string){
+    return withWorkReceipts(this.db,r=>confirmWorkHandoff(r,workspaceId,sessionId,id,sha),undefined,true);
+  }
   managedOpenCodeSessionById(workspaceId:string,sessionId:string){return managedOpenCodeSessionById(this.db,workspaceId,sessionId);}
   beginManagedOpenCodeSession(binding:ManagedOpenCodeBinding){return beginManagedOpenCodeSession(this.db,binding);}
   acceptManagedOpenCodeSession(workspaceId:string,operationId:string,sessionId:string,ready=false){return acceptManagedOpenCodeSession(this.db,workspaceId,operationId,sessionId,ready);}

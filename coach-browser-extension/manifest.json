@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DevSpace Coach Watch",
-  "version": "0.4.0",
-  "description": "Explicit project notification channels and independent task review for ChatGPT and local agents.",
+  "version": "0.5.0",
+  "description": "Continue existing OpenCode work across ChatGPT conversations with explicit handover and scoped notifications.",
   "permissions": [
     "alarms",
     "storage",

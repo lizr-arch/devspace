@@ -107,8 +107,8 @@ async function connect(chat,label){
   await capture(ui,label+"-connected");
   return reader.prepare("SELECT * FROM browser_notification_channels WHERE chat_url=?").get(chat.url);
 }
-function complete(channel,operationId){
-  const task=fixtureTask(workspace,ws),delivery=channelDelivery(channel),sessionId="ses_fixture"+operationId,userMessageId="fixture_"+operationId;
+function complete(channel,operationId,sessionId="ses_fixture"+operationId){
+  const task=fixtureTask(workspace,ws),delivery=channelDelivery(channel),userMessageId="fixture_"+operationId;
   events.beginOpenCodeTask({workspaceId:ws,operationId,sessionId,directory:workspace,task,stageId:"isolated",requestHash:"a".repeat(64),delivery,sendTool:"opencode_task_send"});
   events.acceptOpenCodeTask(ws,operationId,userMessageId);
   return events.recordOpenCodeCompletion(ws,operationId,userMessageId,{
@@ -145,7 +145,7 @@ try{
   reader=new Database(join(evidence,"state","coach-delivery-receipts.sqlite"),{readonly:true,fileMustExist:true});
   const {targetId:uiTarget}=await command("Target.createTarget",{url:"chrome-extension://"+extensionId+"/coach-app.html"});
   ui=await attach(uiTarget);
-  await until(()=>evaluate(ui,"typeof chrome.runtime.sendMessage==='function'&&typeof busy==='boolean'&&!busy"),"actual extension page loaded");
+  await until(()=>evaluate(ui,"typeof globalThis.chrome?.runtime?.sendMessage==='function'&&typeof busy==='boolean'&&!busy"),"actual extension page loaded");
   // Use the extension's real manual-pair message with this test's ephemeral bearer.
   // The token is never printed, persisted in evidence or placed in an agent prompt.
   const paired=await send("COACH_PAIR",{port,token:started.token});assert(paired.ok,JSON.stringify(paired));
@@ -197,6 +197,35 @@ try{
   assert.equal(await evaluate(a.session,"fixtureSubmissions.length"),1);
   assert.equal(await evaluate(b.session,"fixtureSubmissions.length"),1);
   checks.push("real MV3 worker restart preserves paused/revoked routes and settled delivery deduplication");
+  const c=await createChat("https://chatgpt.com/c/44444444");
+  const channelC=await connect(c,"chat-C");
+  const currentWorker=(await command("Target.getTargets")).targetInfos.find(t=>t.type==="service_worker"&&t.url.startsWith("chrome-extension://"+extensionId+"/"));
+  const workerDebug=await attach(currentWorker.targetId);
+  await until(()=>evaluate(workerDebug,"!autoBusy"),"worker idle before explicit handover");
+  events.beginManagedOpenCodeSession({workspaceId:ws,operationId:"managed-installedB",directory:workspace,
+    task:fixtureTask(workspace,ws),delivery:channelDelivery(channelB),baseUrl:"http://127.0.0.1:49374",
+    requestHash:"d".repeat(64),model:{providerID:"fixture",id:"fixture"},agent:"build"});
+  events.acceptManagedOpenCodeSession(ws,"managed-installedB","ses_fixtureinstalledB",true);
+  const handover=await send("COACH_CHANNEL_WORK_CREATE",{workspaceId:ws,sessionId:"ses_fixtureinstalledB",
+    expectedHandoffId:null,url:c.url,tabId:channelC.tab_id});
+  assert(handover.ok,JSON.stringify(handover));
+  await until(()=>evaluate(c.session,"fixtureSubmissions.length===1"),"real handover content-script submission");
+  const handoverText=(await evaluate(c.session,"fixtureSubmissions"))[0];
+  assert(handoverText.includes("opencode_work_context")&&handoverText.includes("opencode_work_resume"));
+  assert(handoverText.includes(handover.handoff.packetSha256));
+  assert.equal(reader.prepare("SELECT state FROM coach_work_handoffs WHERE handoff_id=?").get(handover.handoff.handoffId).state,"PENDING",
+    "DOM submission is not a receiving-turn confirmation");
+  complete(channelB,"installedAfterTransfer","ses_fixtureinstalledB");
+  await send("COACH_AUTO_PUMP");await until(()=>evaluate(workerDebug,"!autoBusy"),"pending handover pump idle");
+  assert.equal(await evaluate(c.session,"fixtureSubmissions.length"),1,"pending confirmation suppresses completion");
+  events.confirmWorkHandoff(ws,"ses_fixtureinstalledB",handover.handoff.handoffId,handover.handoff.packetSha256);
+  await send("COACH_AUTO_PUMP");
+  await until(()=>evaluate(c.session,"fixtureSubmissions.length===2"),"successor completion");
+  assert((await evaluate(c.session,"fixtureSubmissions"))[1].includes("installedAfterTransfer"));
+  assert.equal(await evaluate(b.session,"fixtureSubmissions.length"),1,"old target never receives successor completion");
+  assert.equal(events.webGptTurnAck(ws,eventB.eventId),undefined);
+  await capture(c.session,"chat-C-handover-and-completion");
+  checks.push("real installed handover instruction submits once; DOM is not confirmation; fixture MCP receipt enables successor-only immutable completion projection, even when old grant is revoked");
   await assert.rejects(access(join(evidence,"state","coach-pairing-token")),{code:"ENOENT"});
   const extensionSourceSha256={};
   for(const file of (await readdir(resolve("coach-browser-extension"))).sort())

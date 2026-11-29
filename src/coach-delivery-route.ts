@@ -4,6 +4,7 @@ import {existsSync,lstatSync,realpathSync} from "node:fs";
 import {dirname,join} from "node:path";
 import * as z from "zod/v4";
 import {channelIdSchema,channelTableExists,channelDelivery,type NotificationChannel} from "./coach-notification-channels.js";
+import {projectedWorkDelivery,withWorkReceipts} from "./coach-work-handoffs.js";
 
 export const deliverySchema=z.object({
   workspaceId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/),
@@ -17,11 +18,12 @@ export const deliverySchema=z.object({
 });
 export type CoachDelivery=z.infer<typeof deliverySchema>;
 // Legacy lookup stays inside SQL: SQLite callbacks cannot query their active connection.
+export const EFFECTIVE_DELIVERY_SQL="coach_effective_delivery(p.packet_json)";
 export const DELIVERY_ROUTE_SQL="(json_type(p.packet_json,'$.delivery') IS NULL OR "+
-  "(json_type(p.packet_json,'$.delivery.source') IS NULL AND json_type(p.packet_json,'$.delivery.channelId') IS NULL "+
-  "AND json_type(p.packet_json,'$.delivery.consentRevision') IS NULL AND EXISTS (SELECT 1 FROM coach_browser_route_claims b "+
-  "WHERE b.workspace_id=json_extract(p.packet_json,'$.delivery.workspaceId') AND b.nonce=json_extract(p.packet_json,'$.delivery.nonce'))) OR "+
-  "(json_extract(p.packet_json,'$.delivery.source')='paired_chrome_extension' AND coach_delivery_route_valid(json_extract(p.packet_json,'$.delivery'))=1))";
+  "(json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.source') IS NULL AND json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.channelId') IS NULL "+
+  "AND json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.consentRevision') IS NULL AND EXISTS (SELECT 1 FROM coach_browser_route_claims b "+
+  "WHERE b.workspace_id=json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.workspaceId') AND b.nonce=json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.nonce'))) OR "+
+  "(json_extract("+EFFECTIVE_DELIVERY_SQL+",'$.source')='paired_chrome_extension' AND coach_delivery_route_valid("+EFFECTIVE_DELIVERY_SQL+")=1))";
 
 export function deliveryRouteValid(db:Database.Database,input:unknown,receipts?:Database.Database):boolean {
   const parsed=deliverySchema.safeParse(input);
@@ -50,6 +52,15 @@ export function deliveryRouteValid(db:Database.Database,input:unknown,receipts?:
   try{return valid(reader);}finally{reader.close();}
 }
 export function installDeliveryRouteValidator(db:Database.Database,receipts?:Database.Database):void {
+  db.function("coach_effective_delivery",(json:unknown)=>{
+    try{
+      const packet=JSON.parse(String(json));
+      if(!packet||typeof packet!=="object")return null;
+      const delivery=receipts?projectedWorkDelivery(receipts,packet):
+        withWorkReceipts(db,r=>projectedWorkDelivery(r,packet),packet.delivery);
+      return delivery===undefined?null:JSON.stringify(delivery);
+    }catch{return "{}";}
+  });
   db.function("coach_delivery_route_valid",(json:unknown)=>{
     try{return deliveryRouteValid(db,typeof json==="string"?JSON.parse(json):json,receipts)?1:0;}
     catch{return 0;}

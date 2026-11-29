@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import Database from "better-sqlite3";
+import {mkdtempSync,mkdirSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {CoachReviewEventStore} from "./coach-review-events.js";
+import {fixtureTask} from "./coach-contract-fixture.js";
+import {initializeNotificationChannels,createNotificationChannel,channelDelivery} from "./coach-notification-channels.js";
+import {initializeWorkHandoffs,createWorkHandoff,confirmWorkHandoff,effectiveWorkDelivery,workCatalog,currentHandoff,checkHandoff} from "./coach-work-handoffs.js";
+import {installDeliveryRouteValidator,DELIVERY_ROUTE_SQL} from "./coach-delivery-route.js";
+
+const root=mkdtempSync(join(tmpdir(),"work-handoff-")),workspace=join(root,"project");
+mkdirSync(workspace);
+const events=new CoachReviewEventStore(join(root,"state")),db=new Database(events.path);
+const receipts=new Database(join(root,"state","coach-delivery-receipts.sqlite"));
+try{
+  receipts.exec("CREATE TABLE browser_notification_grants(workspace_id TEXT,nonce TEXT)");
+  initializeNotificationChannels(receipts);initializeWorkHandoffs(receipts);
+  const ws="ws_execution",notification="ws_notification",sessionId="ses_handoff",task=fixtureTask(workspace,ws);
+  const make=(digit:string,url:string)=>createNotificationChannel(receipts,{channelId:"ch_"+digit.repeat(32),
+    workspaceId:notification,nonce:digit.repeat(32),url,tabId:Number(digit),createdAt:Date.now(),label:"fixture"},[notification]);
+  const a=make("1","https://chatgpt.com/c/11111111"),b=make("2","https://chatgpt.com/c/22222222"),c=make("3","https://chatgpt.com/c/33333333");
+  const delivery=channelDelivery(a),binding={workspaceId:ws,operationId:"create",sessionId,directory:workspace,task,
+    delivery,baseUrl:"http://127.0.0.1:49374",requestHash:"a".repeat(64),model:{providerID:"fixture",id:"fixture"},agent:"build"};
+  events.beginManagedOpenCodeSession(binding);events.acceptManagedOpenCodeSession(ws,"create",sessionId,true);
+  events.beginOpenCodeTask({...binding,operationId:"send",stageId:"test",sendTool:"opencode_task_send"});
+  events.acceptOpenCodeTask(ws,"send","msg_user");
+  const before=events.getOpenCodeTask(ws,"send");
+  const create={handoffId:"ho_"+"1".repeat(32),workspaceId:ws,sessionId,channelId:b.channel_id,expectedHandoffId:null,createdAt:Date.now()};
+  assert.deepEqual(effectiveWorkDelivery(receipts,ws,sessionId,delivery),delivery);
+  assert.throws(()=>createWorkHandoff(db,receipts,create,["outside"]),/SCOPE|CHANNEL/);
+  assert.throws(()=>createWorkHandoff(db,receipts,{...create,sessionId:"ses_unknown"},[notification]),/NOT_MANAGED/);
+  const first=createWorkHandoff(db,receipts,create,[notification]);
+  assert.equal(first.state,"PENDING");assert.equal(first.packet.ownerIdentityVerified,false);
+  assert.equal(first.packet.tasks[0].state,"ACCEPTED","running work is handed over without an instruction");
+  assert.deepEqual(createWorkHandoff(db,receipts,create,[notification]),first,"lost reply reuses exact request");
+  assert.throws(()=>createWorkHandoff(db,receipts,{...create,channelId:c.channel_id},[notification]),/PAYLOAD_CONFLICT/);
+  assert.throws(()=>effectiveWorkDelivery(receipts,ws,sessionId,delivery),/AWAITING_CONFIRMATION/);
+  assert.throws(()=>confirmWorkHandoff(receipts,ws,sessionId,first.handoffId,"0".repeat(64)),/STALE/);
+  const active=confirmWorkHandoff(receipts,ws,sessionId,first.handoffId,first.packetSha256);
+  assert.equal(active.state,"ACTIVE");
+  assert.deepEqual(confirmWorkHandoff(receipts,ws,sessionId,first.handoffId,first.packetSha256),active,"confirmation is idempotent");
+  assert.deepEqual(effectiveWorkDelivery(receipts,ws,sessionId,delivery),channelDelivery(b));
+  assert.deepEqual(events.getOpenCodeTask(ws,"send"),before,"no old binding, state, receipt or evidence rewrite");
+  assert.equal(workCatalog(db,receipts,["outside"]).length,0);
+  assert.equal(workCatalog(db,receipts,[notification])[0].channelId,b.channel_id);
+  assert.equal(events.getEvidence(ws,"send"),undefined,"handoff cannot manufacture completion evidence");
+  assert.equal((db.prepare("SELECT count(*) n FROM coach_webgpt_turn_acks").get() as {n:number}).n,0);
+  const next={...create,handoffId:"ho_"+"2".repeat(32),channelId:c.channel_id,expectedHandoffId:first.handoffId};
+  assert.throws(()=>createWorkHandoff(db,receipts,{...next,expectedHandoffId:null},[notification]),/STALE/);
+  const second=createWorkHandoff(db,receipts,next,[notification]);
+  assert.throws(()=>confirmWorkHandoff(receipts,ws,sessionId,first.handoffId,first.packetSha256),/STALE/);
+  confirmWorkHandoff(receipts,ws,sessionId,second.handoffId,second.packetSha256);
+  assert.equal((receipts.prepare("SELECT state FROM coach_work_handoffs WHERE handoff_id=?").get(first.handoffId) as {state:string}).state,"SUPERSEDED");
+  installDeliveryRouteValidator(db,receipts);
+  const packet={source:"opencode",workspaceId:ws,sessionId,delivery};
+  const route=()=>db.prepare(`SELECT CASE WHEN ${DELIVERY_ROUTE_SQL} THEN 1 ELSE 0 END valid FROM (SELECT ? packet_json) p`).get(JSON.stringify(packet)) as {valid:number};
+  assert.equal(route().valid,1,"original packet routes through separate handover projection");
+  receipts.prepare("UPDATE browser_notification_channels SET revoked_at='fixture' WHERE channel_id=?").run(c.channel_id);
+  assert.equal(route().valid,0,"revoked target never falls back to the old conversation");
+  assert.throws(()=>effectiveWorkDelivery(receipts,ws,sessionId,delivery),/CHANNEL/);
+  const row=currentHandoff(receipts,ws,sessionId)!;assert.equal(checkHandoff(row).previousHandoffId,first.handoffId);
+  receipts.prepare("UPDATE coach_work_handoffs SET packet_json='{}' WHERE handoff_id=?").run(second.handoffId);
+  assert.throws(()=>checkHandoff(currentHandoff(receipts,ws,sessionId)!),/INTEGRITY/);
+  console.log("WORK_HANDOFF_PASS: operator consent, bounded scope, CAS/replay, immutable history, same Session, confirmation, no ACK, revoke fail-closed.");
+}finally{db.close();receipts.close();events.close();rmSync(root,{recursive:true,force:true});}
