@@ -103,6 +103,17 @@ export {
   type BackgroundJobMonitorSnapshot,
 };
 
+/**
+ * Upper bound on settled (succeeded) job records kept in memory.
+ *
+ * Job metadata must survive restarts, but an unbounded in-memory registry grows
+ * with the lifetime of the installation. Records that need recovery (running,
+ * cancelling, cleanup-pending, artifact-pending) and every non-succeeded record
+ * are always loaded; only the newest settled successes are subject to this cap.
+ * Older records stay on disk and remain visible to the retention preview.
+ */
+const MAX_LOADED_SETTLED_JOBS = 500;
+
 export class BackgroundJobManager {
   private readonly jobs = new Map<string, LiveJob>();
   private readonly waiters = new Map<string, Set<() => void>>();
@@ -549,6 +560,7 @@ export class BackgroundJobManager {
     mkdirSync(this.jobsDir, { recursive: true, mode: 0o700 });
     chmodSync(this.jobsDir, 0o700);
 
+    const parsedJobs: LiveJob[] = [];
     for (const entry of readdirSync(this.jobsDir)) {
       if (!entry.endsWith(".json")) continue;
       try {
@@ -556,36 +568,69 @@ export class BackgroundJobManager {
           readFileSync(join(this.jobsDir, entry), "utf8"),
         ) as PersistedJob;
         validateJobId(parsed.jobId);
-        const job: LiveJob = {
+        parsedJobs.push({
           ...parsed,
           artifactStatus: parsed.artifactStatus ?? "none",
           artifactCount: parsed.artifactCount ?? 0,
-        };
-        const wasRunning =
-          job.status === "running" || job.status === "cancelling";
-        if (wasRunning) {
-          job.status = "interrupted";
-          job.endedAt = new Date().toISOString();
-          job.errorCode = "JOB_INTERRUPTED";
-          job.error =
-            "JOB_INTERRUPTED: DevSpace restarted while the job was running.";
-        }
-        this.jobs.set(job.jobId, job);
-        if (wasRunning || job.processCleanupPending) {
-          this.beginProcessCleanup(job);
-        }
-        this.persist(job);
-        if (
-          job.artifactStatus === "pending" &&
-          job.artifactBaseline &&
-          job.artifactRoots
-        ) {
-          queueMicrotask(() => {
-            void this.finalizeArtifacts(job);
-          });
-        }
+        });
       } catch {
         // Ignore malformed state files rather than trusting unvalidated data.
+      }
+    }
+
+    // Newest first so the settled-success cap keeps the most useful history.
+    parsedJobs.sort(
+      (left, right) =>
+        Date.parse(right.endedAt ?? right.startedAt) -
+        Date.parse(left.endedAt ?? left.startedAt),
+    );
+
+    const selected = new Set<LiveJob>();
+    let settledLoaded = 0;
+    for (const job of parsedJobs) {
+      const needsRecovery =
+        job.status === "running" ||
+        job.status === "cancelling" ||
+        job.processCleanupPending === true ||
+        job.artifactStatus === "pending";
+      if (needsRecovery || job.status !== "succeeded") {
+        selected.add(job);
+        continue;
+      }
+      if (settledLoaded < MAX_LOADED_SETTLED_JOBS) {
+        selected.add(job);
+        settledLoaded += 1;
+      }
+    }
+
+    for (const job of selected) {
+      const wasRunning =
+        job.status === "running" || job.status === "cancelling";
+      if (wasRunning) {
+        job.status = "interrupted";
+        job.endedAt = new Date().toISOString();
+        job.errorCode = "JOB_INTERRUPTED";
+        job.error =
+          "JOB_INTERRUPTED: DevSpace restarted while the job was running.";
+      }
+      this.jobs.set(job.jobId, job);
+      if (wasRunning || job.processCleanupPending) {
+        this.beginProcessCleanup(job);
+      }
+      // Only rewrite records whose state changed during recovery. Rewriting the
+      // whole directory on every boot turned a slow startup into an O(n) write
+      // storm that grew with installation age.
+      if (wasRunning || job.processCleanupPending) {
+        this.persist(job);
+      }
+      if (
+        job.artifactStatus === "pending" &&
+        job.artifactBaseline &&
+        job.artifactRoots
+      ) {
+        queueMicrotask(() => {
+          void this.finalizeArtifacts(job);
+        });
       }
     }
     this.initialized = true;
