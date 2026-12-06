@@ -578,7 +578,10 @@ export function registerGitMutationTools(
       );
       try {
         const merge = await workspaces.withLease(workspaceId, async (workspace) => {
-          await assertManagedAttachedGitWorkspace(workspace);
+          await assertManagedAttachedGitWorkspace(workspace, {
+            requireManagedWorktree:
+              config.gitRemoteWrite.requireManagedWorktree,
+          });
           return mergeGit({
             workspaceRoot: workspace.root,
             sourceRef,
@@ -659,7 +662,10 @@ export function registerGitMutationTools(
         );
         try {
           const push = await workspaces.withLease(workspaceId, async (workspace) => {
-            await assertManagedAttachedGitWorkspace(workspace);
+            await assertManagedAttachedGitWorkspace(workspace, {
+              requireManagedWorktree:
+                config.gitRemoteWrite.requireManagedWorktree,
+            });
             const policy = gitRemotePolicyForWorkspace(config, workspace);
             return pushGit({
               workspaceRoot: workspace.root,

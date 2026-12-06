@@ -67,6 +67,11 @@ export interface DevspaceUserConfig {
     requireCleanWorkspace?: boolean;
     requireExpectedRemoteSha?: boolean;
     requireFastForward?: boolean;
+    /**
+     * Set false to let git_merge / git_push run from an ordinary checkout in
+     * addition to DevSpace-managed worktrees. All other guards still apply.
+     */
+    requireManagedWorktree?: boolean;
   };
   godotImport?: {
     enabled?: boolean;

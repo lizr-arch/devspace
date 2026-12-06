@@ -50,6 +50,13 @@ export interface GitRemoteWritePolicy {
   requireCleanWorkspace: true;
   requireExpectedRemoteSha: true;
   requireFastForward: true;
+  /**
+   * When true (default) merge/push must run inside a DevSpace-managed worktree.
+   * Setting it false allows them from an ordinary checkout as well. The
+   * attached-branch requirement and every clean/expected-SHA/fast-forward guard
+   * still apply; only the isolation requirement is relaxed.
+   */
+  requireManagedWorktree: boolean;
 }
 export interface WorktreeCleanupPolicy {
   /**
@@ -569,6 +576,9 @@ function parseGitRemoteWritePolicy(
     requireCleanWorkspace: true,
     requireExpectedRemoteSha: true,
     requireFastForward: true,
+    // Default stays strict: merge/push are confined to managed worktrees
+    // unless the operator explicitly opts out.
+    requireManagedWorktree: value?.requireManagedWorktree !== false,
   };
 }
 

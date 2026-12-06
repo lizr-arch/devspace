@@ -770,20 +770,29 @@ export function gitRemotePolicyForWorkspace(
 
 export async function assertManagedAttachedGitWorkspace(
   workspace: Workspace,
+  options: { requireManagedWorktree?: boolean } = {},
 ): Promise<void> {
+  // Operators can opt out of the managed-worktree isolation so merge/push also
+  // work from an ordinary checkout. Everything else (attached branch, clean
+  // tracked tree, exact SHAs, fast-forward ancestry) is enforced regardless.
+  const requireManaged = options.requireManagedWorktree !== false;
   if (
-    workspace.mode !== "worktree" ||
-    workspace.worktree?.managed !== true ||
-    workspace.worktree.path !== workspace.root
+    requireManaged &&
+    (workspace.mode !== "worktree" ||
+      workspace.worktree?.managed !== true ||
+      workspace.worktree.path !== workspace.root)
   ) {
     throw new Error(
       "GIT_MANAGED_WORKTREE_REQUIRED: Operation requires a DevSpace-managed worktree.",
     );
   }
   await refreshWorkspaceGitAttachment(workspace);
-  if (workspace.worktree.detached || !workspace.worktree.branch) {
+  if (
+    workspace.worktree &&
+    (workspace.worktree.detached || !workspace.worktree.branch)
+  ) {
     throw new Error(
-      "GIT_DETACHED_HEAD: Operation requires an attached managed worktree branch.",
+      "GIT_DETACHED_HEAD: Operation requires an attached branch.",
     );
   }
 }
@@ -828,6 +837,7 @@ export function gitRemoteWriteSummary(config: ServerConfig) {
     requireCleanWorkspace: policy.requireCleanWorkspace,
     requireExpectedRemoteSha: policy.requireExpectedRemoteSha,
     requireFastForward: policy.requireFastForward,
+    requireManagedWorktree: policy.requireManagedWorktree,
     // Scoped grants are reported with their live state so an operator can see
     // what is currently usable without reading the config file. Remote URLs are
     // still deliberately omitted.
