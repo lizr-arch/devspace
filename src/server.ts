@@ -65,6 +65,7 @@ import {
 } from "./server/tools-artifacts.js";
 import { registerArchiveAssetTool } from "./server/tools-archive-asset.js";
 import { registerApprovedAssetTools } from "./server/tools-approved-assets.js";
+import { registerImageGenerationTools } from "./server/tools-image.js";
 import {
   registerGlbInspectorTool,
   registerOtherInspectorTools,
@@ -176,6 +177,7 @@ export function createMcpServer(ctx: ServerContext): McpServer {
   registerPublishArtifactTool(server, ctx);
   registerArchiveAssetTool(server, ctx);
   registerApprovedAssetTools(server, ctx);
+  registerImageGenerationTools(server, ctx);
   registerImportAssetAndPreviewTools(server, ctx);
   registerFileOpsTools(server, ctx);
   registerGitMutationTools(server, ctx);

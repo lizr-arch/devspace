@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ToolNames } from "./server/server-types.js";
 
 /** Bounded coding and Godot tools exposed to Gemini MCP clients. */
-export const GEMINI_TOOLSET_LIMIT = 50;
+export const GEMINI_TOOLSET_LIMIT = 60;
 
 const GEMINI_CORE_TOOLS = [
   "devspace_info",
@@ -34,6 +34,7 @@ const GEMINI_CORE_TOOLS = [
   "start_capture",
   "list_artifacts",
   "inspect_artifact",
+  "generate_image",
   "godot_import",
   "show_changes",
   "start_game_session",
@@ -44,6 +45,21 @@ const GEMINI_CORE_TOOLS = [
   "stop_game_session",
   "inspect_glb",
   "inspect_blend",
+  // File and directory management (replaces unrestricted shell for cleanup)
+  "mkdir",
+  "copy",
+  "move",
+  "move_to_trash",
+  // Artifact preview, publication, and deeper inspection
+  "preview_artifact",
+  "publish_artifact",
+  "inspect_audio",
+  "render_model_preview",
+  // Asset intake and approved-asset ledger
+  "import_asset",
+  "archive_approved_image",
+  "find_approved_assets",
+  "verify_approved_asset",
 ] as const;
 
 export function geminiToolAllowlist(toolNames: ToolNames): Set<string> {

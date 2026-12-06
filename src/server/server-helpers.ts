@@ -454,6 +454,7 @@ export function requiredCapabilityForTool(tool: string): ToolCapability {
       "edit_file",
       "import_asset",
       "import_png",
+      "generate_image",
       "archive_approved_image",
       "recover_approved_asset",
       "reindex_approved_assets",
