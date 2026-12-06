@@ -313,7 +313,7 @@ test("git_merge no_ff creates a two-parent merge commit", async () => {
   }
 });
 
-for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
+for (const dirtyKind of ["staged", "unstaged"] as const) {
   test(`git_merge rejects a ${dirtyKind} workspace`, async () => {
     const fixture = await createLocalFixture(`merge-dirty-${dirtyKind}`);
     try {
@@ -321,13 +321,9 @@ for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
       await commitFile(fixture.root, "feature.txt", "feature\n", "feature");
       await git(fixture.root, ["switch", "main"]);
       const head = await revParse(fixture.root, "HEAD");
-      if (dirtyKind === "untracked") {
-        await writeFile(join(fixture.root, "untracked.txt"), "untracked\n");
-      } else {
-        await writeFile(join(fixture.root, "base.txt"), `${dirtyKind}\n`);
-        if (dirtyKind === "staged") {
-          await git(fixture.root, ["add", "--", "base.txt"]);
-        }
+      await writeFile(join(fixture.root, "base.txt"), `${dirtyKind}\n`);
+      if (dirtyKind === "staged") {
+        await git(fixture.root, ["add", "--", "base.txt"]);
       }
       await expectCode(
         mergeGit({
@@ -344,6 +340,34 @@ for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
     }
   });
 }
+
+test("git_merge allows an untracked workspace", async () => {
+  const fixture = await createLocalFixture("merge-untracked-allowed");
+  try {
+    await git(fixture.root, ["switch", "-c", "feature"]);
+    await commitFile(fixture.root, "feature.txt", "feature\n", "feature");
+    await git(fixture.root, ["switch", "main"]);
+    const head = await revParse(fixture.root, "HEAD");
+    // Untracked files cannot conflict with a fast-forward that does not touch
+    // them, and Git itself refuses a merge that would overwrite one; they must
+    // not block the merge.
+    await writeFile(join(fixture.root, "untracked.txt"), "untracked\n");
+    await mergeGit({
+      workspaceRoot: fixture.root,
+      sourceRef: "feature",
+      mode: "ff_only",
+      expectedHeadSha: head,
+    });
+    assert.notEqual(await revParse(fixture.root, "HEAD"), head, "merge should advance HEAD");
+    assert.equal(
+      await readFile(join(fixture.root, "untracked.txt"), "utf8"),
+      "untracked\n",
+      "untracked file must survive the merge",
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
 
 test("git_merge rejects detached HEAD", async () => {
   const fixture = await createLocalFixture("merge-detached");

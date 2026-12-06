@@ -234,7 +234,7 @@ test("git_push enforces approved remote and destination branch policy", async ()
   }
 });
 
-for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
+for (const dirtyKind of ["staged", "unstaged"] as const) {
   test(`git_push rejects a ${dirtyKind} workspace`, async () => {
     const fixture = await createRemoteFixture(`push-dirty-${dirtyKind}`);
     try {
@@ -245,13 +245,9 @@ for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
         "client update\n",
         "client update",
       );
-      if (dirtyKind === "untracked") {
-        await writeFile(join(fixture.client, "untracked.txt"), "untracked\n");
-      } else {
-        await writeFile(join(fixture.client, "base.txt"), `${dirtyKind}\n`);
-        if (dirtyKind === "staged") {
-          await git(fixture.client, ["add", "--", "base.txt"]);
-        }
+      await writeFile(join(fixture.client, "base.txt"), `${dirtyKind}\n`);
+      if (dirtyKind === "staged") {
+        await git(fixture.client, ["add", "--", "base.txt"]);
       }
       await expectCode(
         pushGit({
@@ -270,6 +266,42 @@ for (const dirtyKind of ["staged", "unstaged", "untracked"] as const) {
     }
   });
 }
+
+test("git_push allows an untracked workspace", async () => {
+  const fixture = await createRemoteFixture("push-untracked-allowed");
+  try {
+    const remoteSha = await revParse(fixture.bare, `refs/heads/${TEST_DESTINATION_BRANCH}`);
+    const localSha = await commitFile(
+      fixture.client,
+      "client.txt",
+      "client update\n",
+      "client update",
+    );
+    // Untracked files are outside every commit and cannot be pushed, so they
+    // must not block a push; only staged/unstaged/conflicted changes do.
+    await writeFile(join(fixture.client, "untracked.txt"), "untracked\n");
+    await pushGit({
+      workspaceRoot: fixture.client,
+      approvedRemotes: ["origin"],
+      approvedDestinationBranches: [TEST_DESTINATION_BRANCH],
+      destinationBranch: TEST_DESTINATION_BRANCH,
+      expectedLocalSha: localSha,
+      expectedRemoteSha: remoteSha,
+    });
+    assert.equal(
+      await revParse(fixture.bare, `refs/heads/${TEST_DESTINATION_BRANCH}`),
+      localSha,
+      "push should advance the remote branch despite untracked files",
+    );
+    assert.equal(
+      await readFile(join(fixture.client, "untracked.txt"), "utf8"),
+      "untracked\n",
+      "untracked file must survive the push",
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
 
 test("git_push rejects detached HEAD", async () => {
   const fixture = await createRemoteFixture("push-detached");

@@ -98,6 +98,8 @@ export async function inspectGitStatus(
       unstaged.size === 0 &&
       untracked.size === 0 &&
       conflicts.size === 0,
+    trackedClean:
+      staged.size === 0 && unstaged.size === 0 && conflicts.size === 0,
     staged: [...staged].sort(),
     unstaged: [...unstaged].sort(),
     untracked: [...untracked].sort(),
@@ -248,9 +250,9 @@ export async function manageGitBranch(input: {
         } else {
           // Branch already exists — switch to it.
           const status = await inspectGitStatus(root);
-          if (!status.clean) {
+          if (!status.trackedClean) {
             throw new Error(
-              "GIT_DIRTY: Switching branches requires a clean workspace.",
+              "GIT_DIRTY: Switching branches requires no staged, unstaged, or conflicted changes (untracked files are allowed).",
             );
           }
           await assertNoExecutableGitFilters(root);
@@ -272,9 +274,9 @@ export async function manageGitBranch(input: {
     } else {
       // action === "switch"
       const status = await inspectGitStatus(root);
-      if (!status.clean) {
+      if (!status.trackedClean) {
         throw new Error(
-          "GIT_DIRTY: Switching branches requires a clean workspace.",
+          "GIT_DIRTY: Switching branches requires no staged, unstaged, or conflicted changes (untracked files are allowed).",
         );
       }
       await assertNoExecutableGitFilters(root);

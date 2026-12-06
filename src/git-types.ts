@@ -8,6 +8,17 @@ export interface GitWorkspaceStatus {
   headSha: string;
   branch?: string;
   clean: boolean;
+  /**
+   * Clean with respect to tracked content only: no staged changes, no unstaged
+   * changes, no conflicts. Untracked files are ignored.
+   *
+   * Untracked files cannot be pushed and Git itself refuses a checkout/merge
+   * that would overwrite them, so requiring an empty untracked set for
+   * branch/merge/push operations only blocks legitimate work. `clean` stays
+   * strict for operations that genuinely need an untouched worktree (e.g.
+   * Godot imports comparing before/after state).
+   */
+  trackedClean: boolean;
   staged: string[];
   unstaged: string[];
   untracked: string[];

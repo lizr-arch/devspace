@@ -148,7 +148,7 @@ export async function mergeGit(input: {
           !stillMerging &&
           remainingMergeState.length === 0 &&
           recoveredStatus?.headSha === statusBefore.headSha &&
-          recoveredStatus.clean;
+          recoveredStatus.trackedClean;
         if (!recovered) {
           throw new Error(
             `GIT_MERGE_ABORT_FAILED: Merge conflict in ${conflictedPaths.join(", ") || "(unknown paths)"}; automatic abort did not restore the clean pre-merge state. Repository state: ${stillMerging || remainingMergeState.length > 0 ? "MERGING" : "UNKNOWN"}.`,
@@ -162,9 +162,9 @@ export async function mergeGit(input: {
     }
 
     const statusAfter = await inspectGitStatus(root);
-    if (!statusAfter.clean) {
+    if (!statusAfter.trackedClean) {
       throw new Error(
-        "GIT_MERGE_VERIFY_FAILED: Merge completed but the workspace is not clean.",
+        "GIT_MERGE_VERIFY_FAILED: Merge completed but the workspace has staged, unstaged, or conflicted changes.",
       );
     }
     const parents = (
@@ -273,7 +273,7 @@ export async function pushGit(input: {
     const statusAfterFetch = await inspectGitStatus(root);
     if (
       statusAfterFetch.headSha !== statusBefore.headSha ||
-      !statusAfterFetch.clean
+      !statusAfterFetch.trackedClean
     ) {
       throw new Error(
         "GIT_LOCAL_CHANGED: Workspace changed while verifying the remote.",
@@ -357,7 +357,7 @@ export async function pushGit(input: {
       );
     }
     const statusAfter = await inspectGitStatus(root);
-    if (statusAfter.headSha !== statusBefore.headSha || !statusAfter.clean) {
+    if (statusAfter.headSha !== statusBefore.headSha || !statusAfter.trackedClean) {
       throw new Error(
         "GIT_PUSH_VERIFY_FAILED: Local workspace changed during push.",
       );
@@ -759,7 +759,7 @@ export async function isAncestor(
 }
 
 export function assertCleanAttachedWorkspace(status: GitWorkspaceStatus): void {
-  if (!status.clean) {
+  if (!status.trackedClean) {
     throw new Error(
       `GIT_WORKSPACE_NOT_CLEAN: staged=${status.staged.length}, unstaged=${status.unstaged.length}, untracked=${status.untracked.length}, conflicts=${status.conflicts.length}.`,
     );
