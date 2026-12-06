@@ -805,10 +805,24 @@ export function godotImportSummary(config: ServerConfig) {
 
 export function gitRemoteWriteSummary(config: ServerConfig) {
   const policy = config.gitRemoteWrite;
+  // The static list below is only part of the truth: scoped grants add
+  // branches per repository at call time. Report the effective union so a
+  // client cannot conclude a branch is blocked when a live grant allows it.
+  const effectiveByRepository: Record<string, string[]> = {};
+  for (const root of policy.approvedRepositoryRoots) {
+    try {
+      effectiveByRepository[root] = gitRemotePolicyForWorkspace(config, {
+        root,
+      }).approvedDestinationBranches;
+    } catch {
+      effectiveByRepository[root] = [];
+    }
+  }
   return {
     enabled: policy.enabled,
     approvedRemotes: policy.approvedRemotes,
     approvedDestinationBranches: policy.approvedDestinationBranches,
+    effectiveDestinationBranchesByRepository: effectiveByRepository,
     approvedRepositoryRoots: policy.approvedRepositoryRoots,
     allowForce: policy.allowForce,
     requireCleanWorkspace: policy.requireCleanWorkspace,

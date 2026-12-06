@@ -1,5 +1,6 @@
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, resolve, sep } from "node:path";
 import { access } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import {
   type GitWorkspaceStatus,
   type GitFetchResult,
@@ -565,11 +566,60 @@ export async function assertSafeLocalRemoteConfig(root: string): Promise<void> {
     "--get-regexp",
     UNSAFE_LOCAL_GIT_CONFIG_PATTERN,
   ]).catch(() => undefined);
-  if (unsafe?.stdout.trim()) {
+  const entries = (unsafe?.stdout ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return;
+
+  // Two core.* keys match the pattern but are routinely written by editors and
+  // Git itself on ordinary repositories. Allow them only in their benign form:
+  // a boolean fsmonitor, and a hooks path that stays inside this repository's
+  // own Git directory. Anything else (an external hooks directory, a command
+  // string) stays rejected.
+  const gitDirRaw = (
+    await runGit(root, ["rev-parse", "--absolute-git-dir"]).catch(
+      () => undefined,
+    )
+  )?.stdout.trim();
+  const gitDir = gitDirRaw ? safeRealpath(gitDirRaw) : undefined;
+
+  const remaining = entries.filter((line) => !isBenignLocalConfigEntry(line, root, gitDir));
+  if (remaining.length > 0) {
     throw new Error(
       "GIT_REMOTE_CONFIG_REJECTED: Repository-local executable, credential, transport, or URL rewrite Git configuration is not supported.",
     );
   }
+}
+
+function safeRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function isBenignLocalConfigEntry(
+  line: string,
+  root: string,
+  gitDir: string | undefined,
+): boolean {
+  // `git config --get-regexp` prints "<lowercased.key> <value>".
+  const space = line.indexOf(" ");
+  const key = (space === -1 ? line : line.slice(0, space)).toLowerCase();
+  const value = space === -1 ? "" : line.slice(space + 1).trim();
+
+  if (key === "core.fsmonitor") {
+    return value === "true" || value === "false";
+  }
+  if (key === "core.hookspath") {
+    if (!gitDir || !value) return false;
+    const resolved = safeRealpath(isAbsolute(value) ? value : resolve(root, value));
+    if (!resolved) return false;
+    return resolved === gitDir || resolved.startsWith(`${gitDir}${sep}`);
+  }
+  return false;
 }
 
 export function isSafeRemoteUrl(value: string): boolean {
