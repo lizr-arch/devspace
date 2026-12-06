@@ -341,6 +341,7 @@ export function exposedToolNames(
       "coach_realtime_resume",
       "codex_agent_clear_quarantine",
     );
+    if (config.shell.enabled) tools.push(toolNames.shell);
     if (config.gitRemoteWrite.enabled) {
       tools.splice(
         tools.indexOf("git_merge") + 1,

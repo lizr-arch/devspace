@@ -152,6 +152,14 @@ For the browser extension's user-facing **我的需求与进度** page, see
 requirement registration, task ownership and evidence-backed delivery acceptance;
 historical notifications are not automatically treated as requirements.
 
+## Shell tool
+
+The `bash` / `run_shell` tool is **off by default**. When enabled it runs
+commands inside an open workspace with a scrubbed environment (credentials like
+`SSH_AUTH_SOCK` and `*_TOKEN` are stripped), a per-call working directory, and a
+hard timeout that kills the whole process group. Enable it, and read the exact
+guarantees, in [docs/SHELL_TOOL.md](docs/SHELL_TOOL.md).
+
 ## Local Coach Bridge
 
 DevSpace also supports a second path for code inspection when direct MCP access

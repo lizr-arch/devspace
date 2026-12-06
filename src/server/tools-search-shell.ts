@@ -9,7 +9,6 @@ import {
 import {
   resultOutputSchema,
   SHELL_TOOL_ANNOTATIONS,
-  EXPOSE_LEGACY_SHELL,
   type ServerContext,
 } from "./server-types.js";
 import {
@@ -330,7 +329,7 @@ export function registerFsShellTool(
     widgetMeta,
   } = ctx;
 
-  if (config.readOnly || !EXPOSE_LEGACY_SHELL) return;
+  if (config.readOnly || !config.shell.enabled) return;
 
   registerAppTool(
     server,
@@ -338,8 +337,8 @@ export function registerFsShellTool(
     {
       title: config.toolNaming === "short" ? "Bash" : "Run shell",
       description: config.minimalTools
-        ? `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, search, file discovery, and directory inspection. In minimal tool mode, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} are disabled; use command-line tools such as grep, rg, find, ls, and tree for those read-only inspection actions. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read} for direct file reads. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`
-        : `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read}, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} for file inspection. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`,
+        ? `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, search, file discovery, and directory inspection. In minimal tool mode, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} are disabled; use command-line tools such as grep, rg, find, ls, and tree for those read-only inspection actions. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read} for direct file reads. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication. Working directory: pass \`workingDirectory\` (relative to the workspace root). Timeout: default 30s, max 300s; on timeout the command and its whole process group are killed. Environment: PATH/HOME/LANG and proxy variables are inherited, credential variables are stripped — so \`env\` will not print API keys or OAuth tokens (add names to shell.envPassThrough if a build genuinely needs one). Output over 64 KB is truncated head+tail and the full log path is returned.`
+        : `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read}, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} for file inspection. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication. Working directory: pass \`workingDirectory\` (relative to the workspace root). Timeout: default 30s, max 300s; on timeout the command and its whole process group are killed. Environment: PATH/HOME/LANG and proxy variables are inherited, credential variables are stripped — so \`env\` will not print API keys or OAuth tokens (add names to shell.envPassThrough if a build genuinely needs one). Output over 64 KB is truncated head+tail and the full log path is returned.`,
       inputSchema: {
         workspaceId: z
           .string()
@@ -384,10 +383,14 @@ export function registerFsShellTool(
         workspace,
         workingDirectory,
       );
-      const response = await runShellTool(input, {
-        cwd,
-        root: workspace.root,
-      });
+      const response = await runShellTool(
+        input,
+        {
+          cwd,
+          root: workspace.root,
+        },
+        { envPassThrough: config.shell.envPassThrough },
+      );
 
       if (response.isError) {
         logFailedToolResponse(

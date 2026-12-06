@@ -1,5 +1,4 @@
 import {
-  createBashTool,
   createEditTool,
   createFindTool,
   createGrepTool,
@@ -17,6 +16,7 @@ import {
   type AgentToolResult,
 } from "@earendil-works/pi-coding-agent";
 import { resolveAllowedPath } from "./roots.js";
+import { runShellCommand } from "./shell-exec.js";
 
 type McpContent =
   | { type: "text"; text: string }
@@ -196,17 +196,34 @@ export async function listDirectoryTool(
 export async function runShellTool(
   input: BashToolInput,
   context: ToolContext,
+  options?: { envPassThrough?: readonly string[] },
 ): Promise<ToolResponse> {
-  const tool = createBashTool(context.cwd);
-  const timeout =
-    input.timeout === undefined ? 30 : Math.min(input.timeout, 300);
+  // Runs through DevSpace's own executor rather than the SDK's bash tool: the
+  // SDK inherits the entire process environment, which on this machine contains
+  // OAuth and API credentials. The executor also owns the timeout so the whole
+  // process group dies with the call.
+  const result = await runShellCommand({
+    command: input.command,
+    cwd: context.cwd,
+    timeoutSeconds: input.timeout,
+    envPassThrough: options?.envPassThrough,
+  });
 
-  return runTool(
-    (params) => tool.execute("run_shell", params),
-    {
-      command: input.command,
-      timeout,
-    },
-    context,
-  );
+  const notes: string[] = [];
+  if (result.timedOut) {
+    notes.push(
+      "[timed out: the command and its process group were killed. Raise `timeout` (max 300s) or run it as a background job.]",
+    );
+  }
+  if (!result.timedOut && result.exitCode !== undefined && result.exitCode !== 0) {
+    notes.push(`[exit code ${result.exitCode}]`);
+  }
+  const text = [result.output, ...notes].join("\n");
+
+  const response: ToolResponse = {
+    content: [{ type: "text", text }],
+    details: result,
+  };
+  if (result.timedOut) response.isError = true;
+  return response;
 }

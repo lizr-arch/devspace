@@ -18,6 +18,14 @@ export interface DevspaceUserConfig {
     maxSessions?: number;
     sweepIntervalSeconds?: number;
   };
+  /**
+   * Extra environment variables the tool-invoked shell may inherit. Credential
+   * names are dropped unless listed here explicitly.
+   */
+  shell?: {
+    enabled?: boolean;
+    envPassThrough?: string[];
+  };
   trustProxy?: boolean;
   stateDir?: string;
   worktreeRoot?: string;

@@ -34,6 +34,22 @@ export interface ProjectMemoryConfig {
 export interface TaskExecutionConfig {
   operatorPythonExecutable?: string;
 }
+export interface ShellConfig {
+  /**
+   * Whether the shell tool is served at all. Defaults to false: this is
+   * arbitrary local execution and must be an explicit operator decision.
+   */
+  enabled: boolean;
+  /**
+   * Extra environment variables the tool-invoked shell may inherit.
+   *
+   * The shell starts from a small allowlist (PATH/HOME/LANG/proxy…); credentials
+   * like `OPENAI_API_KEY`, `GITHUB_TOKEN` or `CODEX_*` are dropped, so `env`
+   * inside a tool call cannot print this machine's secrets.
+   */
+  envPassThrough: string[];
+}
+
 export interface GitRemoteWritePolicy {
   enabled: boolean;
   approvedRemotes: string[];
@@ -154,6 +170,8 @@ export interface ServerConfig {
   mcpSessionIdleTtlMs: number;
   mcpSessionMaxSessions: number;
   mcpSessionSweepIntervalMs: number;
+  /** Policy for tool-invoked shell commands. */
+  shell: ShellConfig;
   projectMemory: ProjectMemoryConfig;
   taskExecution: TaskExecutionConfig;
   runners: RunnerRegistryConfig;
@@ -881,6 +899,29 @@ function parseOAuthConfig(
   };
 }
 
+function parseShellConfig(
+  env: NodeJS.ProcessEnv,
+  configured: { enabled?: boolean; envPassThrough?: string[] } | undefined,
+): ShellConfig {
+  const raw =
+    env.DEVSPACE_SHELL_ENV_PASSTHROUGH !== undefined
+      ? env.DEVSPACE_SHELL_ENV_PASSTHROUGH.split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      : (configured?.envPassThrough ?? []);
+  const envPassThrough = [...new Set(raw)];
+  for (const name of envPassThrough) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      throw new Error(`Invalid shell.envPassThrough name: ${name}`);
+    }
+  }
+  const enabled =
+    env.DEVSPACE_SHELL_ENABLED === undefined
+      ? configured?.enabled === true
+      : parseBoolean(env.DEVSPACE_SHELL_ENABLED);
+  return { enabled, envPassThrough };
+}
+
 function defaultStateDir(): string {
   return join(homedir(), ".local", "share", "devspace");
 }
@@ -914,6 +955,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     env.DEVSPACE_ALLOWED_ROOTS ?? files.config.allowedRoots,
   );
   const mcpSessions = parseMcpSessionConfig(env, files.config.mcpSessions);
+  const shell = parseShellConfig(env, files.config.shell);
 
   return {
     host,
@@ -958,6 +1000,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     mcpSessionIdleTtlMs: mcpSessions.idleTtlMs,
     mcpSessionMaxSessions: mcpSessions.maxSessions,
     mcpSessionSweepIntervalMs: mcpSessions.sweepIntervalMs,
+    shell,
     projectMemory: parseProjectMemoryConfig(
       files.config.projectMemory,
       allowedRoots,

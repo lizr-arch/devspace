@@ -250,6 +250,7 @@ writeFileSync(
       requireCleanWorkspace: true,
       requireExpectedRemoteSha: true,
       requireFastForward: true,
+      allowedContentFilters: ["lfs"],
     },
   }),
 );
@@ -284,6 +285,8 @@ assert.deepEqual(loadConfig(baseEnv).gitRemoteWrite, {
   requireCleanWorkspace: true,
   requireExpectedRemoteSha: true,
   requireFastForward: true,
+  allowedContentFilters: ["lfs"],
+  requireManagedWorktree: true,
 });
 assert.equal(
   loadConfig({
