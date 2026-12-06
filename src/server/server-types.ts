@@ -33,6 +33,7 @@ export const PACKAGE_VERSION = (
 ).version;
 
 export const TOOL_SCHEMA_REVISION =
+  "generate-image-tool-v1+" +
   "opencode-work-handoff-v1+" +
   "opencode-managed-task-sessions-v1+" +
   "native-session-discovery-v1+" +

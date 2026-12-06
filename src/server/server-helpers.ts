@@ -276,6 +276,7 @@ export function exposedToolNames(
       toolNames.write,
       "import_asset",
       "import_png",
+      "generate_image",
       "archive_approved_image",
       "find_approved_assets",
       "verify_approved_asset",

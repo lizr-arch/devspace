@@ -28,9 +28,13 @@ assert.equal(
   // Pinned deliberately: any change to the exposed tool surface must be an
   // explicit, reviewable bump of TOOL_SCHEMA_REVISION.
 
+  "generate-image-tool-v1+" +
+  "opencode-work-handoff-v1+" +
+  "opencode-managed-task-sessions-v1+" +
   "native-session-discovery-v1+" +
   "user-requirement-progress-v1+" +
   "opencode-requirement-progress-v1+" +
+  "notification-channels-v1+" +
   "devspacemac-approved-asset-intake-p1.5-houdini-security-python-bootstrap-p0-workspace-resume-p0.5-asset-download-timeout-p0-additional-root-permissions-shell-tasks-p0-job-wait-resume-p0.1-task-wait-resume-p0.1-cnb-git-remote-godot-import-v1-git-lifecycle-cleanup-p0.1-coach-feed-p0.2-codex-agent-b1-review-b2-recovery-b3-guardian-os001.2026-10-14+coach-runtime-dynamic-observe-v2+agent-efficiency-audit-v1+coach-realtime-001+coach-webgpt-loop-001+delivery-receipt-001+coach-tool-catalog-v037+coach-sidecar-scope-v1+coach-oneclick-v0310+coach-contract-001+codex-app-shared-001+coach-multiroute-v1+codex-app-autowake-001+native-outbound-001+cli-delivery-scope-v1+coach-historical-review-001+workspace-checkout-existing-dir-v1",
 
 );
@@ -419,8 +423,9 @@ async function testPublicExternalClientProbe(
     // This probe creates an in-process server from the current source; it does
     // not query production. Lock the source registry surface and the workspace
     // semantics relevant to this contract, rather than a stale historical
-    // count (109 tools, including the three explicit requirement tools).
-    assert.equal(probe.toolNames?.length, 109);
+    // count (110 tools, including the three explicit requirement tools and
+    // the generate_image backend).
+    assert.equal(probe.toolNames?.length, 110);
     assert.equal(new Set(probe.toolNames).size, probe.toolNames?.length);
     assert.equal(probe.toolNames?.includes("open_workspace"), true);
     assert.equal(probe.toolNames?.includes("resume_workspace"), true);

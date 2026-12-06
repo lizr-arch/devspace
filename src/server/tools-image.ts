@@ -278,7 +278,7 @@ export function registerImageGenerationTools(
   server: McpServer,
   ctx: ServerContext,
 ): void {
-  const { config, workspaces, widgetMeta } = ctx;
+  const { config, workspaces } = ctx;
 
   if (config.readOnly) return;
 
@@ -320,7 +320,9 @@ export function registerImageGenerationTools(
           .optional()
           .describe("Defaults to false. Set true only to replace an existing PNG."),
       },
-      ...widgetMeta("generate_image", "review"),
+      // No Workspace App widget: the result is returned as an inline image
+      // content block, which every MCP client renders natively.
+      _meta: {},
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
