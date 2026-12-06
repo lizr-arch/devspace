@@ -153,6 +153,14 @@ export interface StartJobInput {
    * runner. MCP callers can never set it: `start_job` never forwards it.
    */
   godotEditorImport?: true;
+  /**
+   * Closed internal flag set by `start_capture` only, and only when the
+   * operator enabled `godotCapture.allowGpuCapture`. Godot's `--headless`
+   * uses the dummy renderer and cannot produce a screenshot, so a validated
+   * GPU capture profile has to opt out of the headless-only job policy.
+   * MCP callers can never set it directly: `start_job` never forwards it.
+   */
+  allowNonHeadlessGodot?: true;
 }
 
 export interface JobSnapshot extends PersistedJob {

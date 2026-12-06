@@ -58,6 +58,12 @@ export interface CaptureProfile {
 export function loadCaptureProfile(input: {
   workspaceRoot: string;
   name: string;
+  /**
+   * Operator opt-in (`godotCapture.allowGpuCapture`): validate the profile as
+   * if `--headless` were present, because Godot's headless mode uses the dummy
+   * renderer and a GPU capture can never produce a screenshot in it.
+   */
+  allowNonHeadlessGodot?: boolean;
   runners: RunnerRegistry;
 }): CaptureProfile {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(input.name)) {
@@ -159,10 +165,16 @@ export function loadCaptureProfile(input: {
       "CAPTURE_PROFILE_INVALID: Capture args must include capture.scene.",
     );
   }
-  input.runners.validateArguments(profile.runner, profile.args, {
-    workspaceRoot: input.workspaceRoot,
-    workingDirectory: workingDirectoryAbsolute,
-  });
+  input.runners.validateArguments(
+    profile.runner,
+    input.allowNonHeadlessGodot === true
+      ? [...profile.args, "--headless"]
+      : profile.args,
+    {
+      workspaceRoot: input.workspaceRoot,
+      workingDirectory: workingDirectoryAbsolute,
+    },
+  );
   const definition = input.runners.getDefinition(profile.runner);
   if (profile.timeoutSeconds > definition.maxTimeoutSeconds) {
     throw new Error(

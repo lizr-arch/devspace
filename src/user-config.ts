@@ -79,6 +79,10 @@ export interface DevspaceUserConfig {
     defaultTimeoutSeconds?: number;
     maxTimeoutSeconds?: number;
   };
+  godotCapture?: {
+    /** Allow validated GPU capture profiles to run Godot without --headless. */
+    allowGpuCapture?: boolean;
+  };
   worktreeCleanup?: {
     /** Exact branch names that `git_delete_merged_branch` must never remove. */
     protectedBranches?: string[];

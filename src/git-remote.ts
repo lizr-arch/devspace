@@ -577,14 +577,25 @@ export async function assertSafeLocalRemoteConfig(root: string): Promise<void> {
   // a boolean fsmonitor, and a hooks path that stays inside this repository's
   // own Git directory. Anything else (an external hooks directory, a command
   // string) stays rejected.
+  // A linked worktree has its own git dir, but `core.hookspath` written by the
+  // main checkout points at the shared common dir (<repo>/.git/hooks). Accept a
+  // hooks path that stays inside either one.
   const gitDirRaw = (
     await runGit(root, ["rev-parse", "--absolute-git-dir"]).catch(
       () => undefined,
     )
   )?.stdout.trim();
-  const gitDir = gitDirRaw ? safeRealpath(gitDirRaw) : undefined;
+  const commonDirRaw = (
+    await runGit(root, ["rev-parse", "--git-common-dir"]).catch(
+      () => undefined,
+    )
+  )?.stdout.trim();
+  const gitDirs = [gitDirRaw, commonDirRaw ? resolve(root, commonDirRaw) : undefined]
+    .filter((value): value is string => Boolean(value))
+    .map(safeRealpath)
+    .filter((value): value is string => Boolean(value));
 
-  const remaining = entries.filter((line) => !isBenignLocalConfigEntry(line, root, gitDir));
+  const remaining = entries.filter((line) => !isBenignLocalConfigEntry(line, root, gitDirs));
   if (remaining.length > 0) {
     throw new Error(
       "GIT_REMOTE_CONFIG_REJECTED: Repository-local executable, credential, transport, or URL rewrite Git configuration is not supported.",
@@ -603,7 +614,7 @@ function safeRealpath(path: string): string | undefined {
 function isBenignLocalConfigEntry(
   line: string,
   root: string,
-  gitDir: string | undefined,
+  gitDirs: string[],
 ): boolean {
   // `git config --get-regexp` prints "<lowercased.key> <value>".
   const space = line.indexOf(" ");
@@ -614,10 +625,12 @@ function isBenignLocalConfigEntry(
     return value === "true" || value === "false";
   }
   if (key === "core.hookspath") {
-    if (!gitDir || !value) return false;
+    if (gitDirs.length === 0 || !value) return false;
     const resolved = safeRealpath(isAbsolute(value) ? value : resolve(root, value));
     if (!resolved) return false;
-    return resolved === gitDir || resolved.startsWith(`${gitDir}${sep}`);
+    return gitDirs.some(
+      (dir) => resolved === dir || resolved.startsWith(`${dir}${sep}`),
+    );
   }
   return false;
 }

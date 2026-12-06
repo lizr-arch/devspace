@@ -101,6 +101,17 @@ export interface GodotImportPolicy {
   requireTrackedFilesUnchanged: true;
   requireCleanCheckout: true;
 }
+
+/**
+ * Screenshot/GUI capture policy.
+ *
+ * Godot's `--headless` uses the dummy renderer and cannot produce an image, so
+ * a validated GPU capture profile has to run without that flag. Off by default:
+ * enabling it lets the DevSpace service open a real window on this machine.
+ */
+export interface GodotCapturePolicy {
+  allowGpuCapture: boolean;
+}
 export const GODOT_IMPORT_FIXED_ARGS: readonly string[] = [
   "--headless",
   "--editor",
@@ -141,6 +152,7 @@ export interface ServerConfig {
   runners: RunnerRegistryConfig;
   gitRemoteWrite: GitRemoteWritePolicy;
   godotImport: GodotImportPolicy;
+  godotCapture: GodotCapturePolicy;
   worktreeCleanup: WorktreeCleanupPolicy;
 }
 
@@ -939,6 +951,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       files.config.godotImport,
       allowedRoots,
     ),
+    godotCapture: {
+      allowGpuCapture: files.config.godotCapture?.allowGpuCapture === true,
+    },
     worktreeCleanup: parseWorktreeCleanupPolicy(
       env,
       files.config.worktreeCleanup,

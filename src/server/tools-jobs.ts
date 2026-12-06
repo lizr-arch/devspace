@@ -204,6 +204,7 @@ export function registerJobTools(server: McpServer, ctx: ServerContext): void {
         workspaceRoot: workspace.root,
         name: profile,
         runners,
+        allowNonHeadlessGodot: config.godotCapture.allowGpuCapture,
       });
       const job = await jobs.start({
         workspaceId,
@@ -216,6 +217,9 @@ export function registerJobTools(server: McpServer, ctx: ServerContext): void {
         artifactRoots: loaded.artifactRoots,
         captureProfile: loaded.name,
         environment: loaded.environment,
+        ...(config.godotCapture.allowGpuCapture
+          ? { allowNonHeadlessGodot: true as const }
+          : {}),
       });
       const publicProfile = {
         name: loaded.name,

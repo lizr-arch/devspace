@@ -144,6 +144,31 @@ export class BackgroundJobManager {
         workspaceRoot: input.workspaceRoot,
         workingDirectory: input.workingDirectory,
       });
+    } else if (
+      input.allowNonHeadlessGodot === true &&
+      input.captureProfile !== undefined
+    ) {
+      /**
+       * GPU capture escape hatch.
+       *
+       * `--headless` makes Godot use the dummy renderer, so a capture profile
+       * that must write a PNG can never be headless. The operator opts in via
+       * `godotCapture.allowGpuCapture`; `start_capture` is the only caller that
+       * sets the flag, and only for a validated workspace-local profile.
+       *
+       * Everything else in the runner policy still applies: we validate the
+       * same argument vector with the headless flag appended, so the
+       * no-editor, no-network, workspace-containment and action-policy checks
+       * all still run. The spawned process keeps the operator's real argv.
+       */
+      this.runners.validateArguments(
+        input.runner,
+        [...input.args, "--headless"],
+        {
+          workspaceRoot: input.workspaceRoot,
+          workingDirectory: input.workingDirectory,
+        },
+      );
     } else {
       this.runners.validateArguments(input.runner, input.args, {
         workspaceRoot: input.workspaceRoot,
