@@ -57,6 +57,13 @@ export interface GitRemoteWritePolicy {
    * still apply; only the isolation requirement is relaxed.
    */
   requireManagedWorktree: boolean;
+  /**
+   * Git content filters that may stay configured while DevSpace stages,
+   * commits, merges, or pushes. Only names listed here are tolerated, and each
+   * must resolve to the standard `git-lfs` binary; any other executable filter
+   * is still refused. Defaults to `["lfs"]`.
+   */
+  allowedContentFilters: string[];
 }
 export interface WorktreeCleanupPolicy {
   /**
@@ -478,7 +485,7 @@ function parseTaskExecutionConfig(
   };
 }
 
-function parseGitRemoteWritePolicy(
+export function parseGitRemoteWritePolicy(
   env: NodeJS.ProcessEnv,
   value: DevspaceUserConfigGitRemoteWrite | undefined,
   allowedRoots: string[],
@@ -503,6 +510,16 @@ function parseGitRemoteWritePolicy(
     [],
   ).map((root) => resolve(expandHomePath(root)));
   const approvedRemoteUrls = value?.approvedRemoteUrls ?? {};
+  const allowedContentFilters = parseConfiguredStringList(
+    env.DEVSPACE_GIT_ALLOWED_CONTENT_FILTERS,
+    value?.allowedContentFilters,
+    ["lfs"],
+  );
+  for (const filter of allowedContentFilters) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(filter)) {
+      throw new Error(`Invalid allowed Git content filter: ${filter}`);
+    }
+  }
 
   for (const remote of approvedRemotes) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(remote)) {
@@ -584,6 +601,7 @@ function parseGitRemoteWritePolicy(
     branchAuthorizations,
     approvedRepositoryRoots,
     approvedRemoteUrls,
+    allowedContentFilters,
     allowForce: false,
     requireCleanWorkspace: true,
     requireExpectedRemoteSha: true,
@@ -763,16 +781,21 @@ function parseConfiguredStringList(
 }
 
 function isSafeConfiguredBranch(value: string): boolean {
+  // A single trailing "/*" is a prefix pattern (feat/*, fix/*, chore/*).
+  // Any other wildcard, a bare "*", and an empty prefix are refused.
+  const isPattern = value.endsWith("/*");
+  if (value.includes("*") && !isPattern) return false;
+  const base = isPattern ? value.slice(0, -2) : value;
+  if (base.length === 0) return false;
   return (
-    value.length > 0 &&
-    value.length <= 255 &&
-    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
-    !value.includes("..") &&
-    !value.includes("@{") &&
-    !value.endsWith(".") &&
-    !value.endsWith("/") &&
-    !value.endsWith(".lock") &&
-    !value.split("/").some((part) => part.length === 0 || part.startsWith("."))
+    base.length <= 255 &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(base) &&
+    !base.includes("..") &&
+    !base.includes("@{") &&
+    !base.endsWith(".") &&
+    !base.endsWith("/") &&
+    !base.endsWith(".lock") &&
+    !base.split("/").some((part) => part.length === 0 || part.startsWith("."))
   );
 }
 

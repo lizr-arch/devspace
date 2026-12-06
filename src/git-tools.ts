@@ -19,9 +19,12 @@ import {
   type GitPushResult,
 } from "./git-types.js";
 import {
+  abortMerge,
   fetchGit,
   mergeGit,
+  pullGit,
   pushGit,
+  isSafeRefText,
 } from "./git-remote.js";
 
 export {
@@ -35,8 +38,10 @@ export {
   type GitFetchResult,
   type GitMergeResult,
   type GitPushResult,
+  abortMerge,
   fetchGit,
   mergeGit,
+  pullGit,
   pushGit,
 };
 
@@ -90,6 +95,13 @@ export async function inspectGitStatus(
     if (y !== " " && y !== "?") unstaged.add(path);
   }
   const stagedDiff = await rawGitDiff(root, "staged", [], 3);
+  const mergeHeadResult = await runGit(root, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "MERGE_HEAD",
+  ]).catch(() => undefined);
+  const mergeHead = mergeHeadResult?.stdout.trim() || null;
   return {
     headSha,
     branch: branchResult?.stdout.trim() || undefined,
@@ -105,6 +117,8 @@ export async function inspectGitStatus(
     untracked: [...untracked].sort(),
     conflicts: [...conflicts].sort(),
     stagedDiffSha256: sha256(stagedDiff),
+    mergeState: mergeHead ? "MERGING" : null,
+    mergeHead,
   };
 }
 
@@ -139,13 +153,132 @@ export async function inspectGitDiff(input: {
   };
 }
 
+/**
+ * Revision expressions (`HEAD~1`, `origin/main^`, a tag with `^{commit}`) are
+ * not branch names, so `isSafeRefText` is too strict here. Accept the
+ * characters Git uses in rev syntax while refusing anything that could be
+ * parsed as an option (`--help`) or as a revision range (`A..B`). Callers still
+ * pass `--end-of-options` so a future Git cannot reinterpret the value.
+ */
+function isSafeRevisionExpression(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 255 &&
+    !value.startsWith("-") &&
+    !value.includes("..") &&
+    /^[A-Za-z0-9_][A-Za-z0-9._/@{}~^:-]*$/.test(value)
+  );
+}
+
+export interface GitLogEntry {
+  sha: string;
+  shortSha: string;
+  author: string;
+  authoredAt: string;
+  subject: string;
+}
+
+export interface GitLogResult {
+  ref: string;
+  limit: number;
+  entries: GitLogEntry[];
+  /** Present when baseRef was supplied; ahead = baseRef..ref, behind = ref..baseRef. */
+  aheadBehind?: {
+    baseRef: string;
+    ahead: number;
+    behind: number;
+  };
+}
+
+/**
+ * Read-only commit history. Exists so a client can answer "what is on origin
+ * that is not merged here" without shell access: `git_status` reports trees,
+ * not commits.
+ */
+export async function inspectGitLog(input: {
+  workspaceRoot: string;
+  ref?: string;
+  limit?: number;
+  baseRef?: string;
+}): Promise<GitLogResult> {
+  const root = await assertWorkspaceGitRoot(input.workspaceRoot);
+  const ref = (input.ref ?? "HEAD").trim();
+  if (!isSafeRevisionExpression(ref)) {
+    throw new Error("GIT_INPUT_INVALID: ref is invalid.");
+  }
+  const limit = input.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new Error("GIT_INPUT_INVALID: limit must be from 1 to 200.");
+  }
+  await runGit(root, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${ref}^{commit}`,
+  ]).catch(() => {
+    throw new Error(`GIT_REF_NOT_FOUND: ${ref} does not resolve to a commit.`);
+  });
+  const raw = (
+    await runGit(root, [
+      "log",
+      `--max-count=${limit}`,
+      "--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s",
+      "--end-of-options",
+      ref,
+    ])
+  ).stdout;
+  const entries: GitLogEntry[] = raw
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, shortSha, author, authoredAt, ...subject] = line.split("\x1f");
+      return {
+        sha: sha ?? "",
+        shortSha: shortSha ?? "",
+        author: author ?? "",
+        authoredAt: authoredAt ?? "",
+        subject: subject.join("\x1f"),
+      };
+    });
+
+  let aheadBehind: GitLogResult["aheadBehind"];
+  if (input.baseRef !== undefined) {
+    const baseRef = input.baseRef.trim();
+    if (!isSafeRevisionExpression(baseRef)) {
+      throw new Error("GIT_INPUT_INVALID: baseRef is invalid.");
+    }
+    const counts = (
+      await runGit(root, [
+        "rev-list",
+        "--left-right",
+        "--count",
+        `${baseRef}...${ref}`,
+      ])
+    ).stdout
+      .trim()
+      .split(/\s+/)
+      .map((value) => Number(value));
+    // `git rev-list --left-right --count A...B` prints "<left> <right>":
+    // left = commits only in A (base), right = commits only in B (ref).
+    aheadBehind = {
+      baseRef,
+      ahead: Number.isFinite(counts[1]) ? counts[1]! : 0,
+      behind: Number.isFinite(counts[0]) ? counts[0]! : 0,
+    };
+  }
+
+  return { ref, limit, entries, aheadBehind };
+}
+
 export async function stageGitPaths(
   workspaceRoot: string,
   paths: string[],
+  allowedContentFilters?: readonly string[],
 ): Promise<GitWorkspaceStatus> {
   const root = await assertWorkspaceGitRoot(workspaceRoot);
   const normalized = normalizeRequiredGitPaths(paths);
-  await assertNoEffectiveGitFilters(root, normalized);
+  await assertNoEffectiveGitFilters(root, normalized, allowedContentFilters);
   await runGit(root, ["add", "-A", "--", ...normalized]);
   return inspectGitStatus(root);
 }
@@ -207,6 +340,7 @@ export async function manageGitBranch(input: {
   name?: string;
   checkout?: boolean;
   startPoint?: string;
+  allowedContentFilters?: readonly string[];
 }): Promise<{
   current?: string;
   currentBranch: string | null;
@@ -255,7 +389,7 @@ export async function manageGitBranch(input: {
               "GIT_DIRTY: Switching branches requires no staged, unstaged, or conflicted changes (untracked files are allowed).",
             );
           }
-          await assertNoExecutableGitFilters(root);
+          await assertNoExecutableGitFilters(root, input.allowedContentFilters);
           await runGit(root, ["switch", "--", input.name]);
           branchCreated = false;
         }
@@ -279,7 +413,7 @@ export async function manageGitBranch(input: {
           "GIT_DIRTY: Switching branches requires no staged, unstaged, or conflicted changes (untracked files are allowed).",
         );
       }
-      await assertNoExecutableGitFilters(root);
+      await assertNoExecutableGitFilters(root, input.allowedContentFilters);
       await runGit(root, ["show-ref", "--verify", `refs/heads/${input.name}`]);
       await runGit(root, ["switch", "--", input.name]);
     }
@@ -546,6 +680,7 @@ function spawnGitProcessGroup(input: {
 async function assertNoEffectiveGitFilters(
   root: string,
   paths: string[],
+  allowedContentFilters: readonly string[] = DEFAULT_ALLOWED_CONTENT_FILTERS,
 ): Promise<void> {
   if (paths.length === 0) return;
 
@@ -603,6 +738,7 @@ async function assertNoEffectiveGitFilters(
 
   if (filterNames.size > 0) {
     for (const name of filterNames) {
+      if (allowedContentFilters.includes(name)) continue;
       const configured = await runGit(root, [
         "config",
         "--local",
@@ -666,16 +802,48 @@ function parseCheckAttrOutput(
   return result;
 }
 
-export async function assertNoExecutableGitFilters(root: string): Promise<void> {
+/**
+ * Content filters that may remain configured during safe writes. Only the
+ * standard git-lfs driver is tolerated, and its command must literally be
+ * `git-lfs`, so a repository cannot smuggle an arbitrary executable in under
+ * the allowlisted name.
+ */
+export const DEFAULT_ALLOWED_CONTENT_FILTERS: readonly string[] = ["lfs"];
+
+export async function assertNoExecutableGitFilters(
+  root: string,
+  allowedContentFilters: readonly string[] = DEFAULT_ALLOWED_CONTENT_FILTERS,
+): Promise<void> {
   const configured = await runGit(root, [
     "config",
     "--local",
     "--get-regexp",
     "^filter\\..*\\.(clean|smudge|process)$",
   ]).catch(() => undefined);
-  if (configured?.stdout.trim()) {
+  const blocked = new Set<string>();
+  for (const line of configured?.stdout.split("\n") ?? []) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [key, ...rest] = trimmed.split(/\s+/);
+    const match = /^filter\.([^.]+)\.(?:clean|smudge|process)$/.exec(key);
+    if (!match) continue;
+    const name = match[1];
+    if (!allowedContentFilters.includes(name)) {
+      blocked.add(name);
+      continue;
+    }
+    const command = rest.join(" ").trim();
+    const binary = command.split(/\s+/)[0] ?? "";
+    const basename = binary.split(/[\\/]/).pop() ?? binary;
+    if (!/^git-lfs(?:\.exe)?$/.test(basename)) {
+      throw new Error(
+        `GIT_FILTER_REJECTED: Filter "${name}" is allowlisted but its command is not the standard git-lfs binary: ${command || "(empty)"}.`,
+      );
+    }
+  }
+  if (blocked.size > 0) {
     throw new Error(
-      "GIT_FILTER_REJECTED: Git content filters are not supported by safe write tools.",
+      `GIT_FILTER_REJECTED: Git content filters are not supported by safe write tools: ${[...blocked].join(", ")}. Only allowlisted drivers (default: lfs) are accepted; see gitRemoteWrite.allowedContentFilters.`,
     );
   }
 }

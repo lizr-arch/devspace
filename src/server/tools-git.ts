@@ -1,12 +1,15 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import {
+  abortMerge,
   commitGit,
   fetchGit,
   inspectGitDiff,
+  inspectGitLog,
   inspectGitStatus,
   manageGitBranch,
   mergeGit,
+  pullGit,
   pushGit,
   stageGitPaths,
   unstageGitPaths,
@@ -28,6 +31,7 @@ import {
   gitRemotePolicyForWorkspace,
   assertManagedAttachedGitWorkspace,
 } from "./server-helpers.js";
+import { refreshGitRemoteWritePolicy } from "../git-policy-reload.js";
 
 function projectMemoryReceiptInputSchema() {
   return z
@@ -144,6 +148,70 @@ export function registerGitInspectionTools(
       };
     },
   );
+
+  registerAppTool(
+    server,
+    "git_log",
+    {
+      title: "Git log",
+      description:
+        "Read a bounded commit history for a ref. With baseRef, also reports how many commits ref is ahead of and behind that base (e.g. HEAD vs origin/main). Read-only; never runs external diff or pager commands.",
+      inputSchema: {
+        workspaceId: z.string(),
+        ref: z.string().min(1).max(255).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        baseRef: z.string().min(1).max(255).optional(),
+        projectMemoryReceiptId: projectMemoryReceiptInputSchema(),
+      },
+      outputSchema: resultOutputSchema({ log: z.unknown() }),
+      _meta: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ workspaceId, ref, limit, baseRef, projectMemoryReceiptId }) => {
+      const startedAt = performance.now();
+      const workspace = workspaces.getWorkspace(workspaceId);
+      const projectMemory = workspaces.observeProjectMemoryAccess(
+        workspaceId,
+        "git_log",
+        projectMemoryReceiptId,
+      );
+      try {
+        const log = await inspectGitLog({
+          workspaceRoot: workspace.root,
+          ref,
+          limit,
+          baseRef,
+        });
+        const lines = log.entries.map(
+          (entry) =>
+            `${entry.shortSha} ${entry.authoredAt.slice(0, 10)} ${entry.author}: ${entry.subject}`,
+        );
+        if (log.aheadBehind) {
+          lines.unshift(
+            `${log.ref} vs ${log.aheadBehind.baseRef}: ahead ${log.aheadBehind.ahead}, behind ${log.aheadBehind.behind}`,
+          );
+        }
+        const result = lines.join("\n") || "No commits matched.";
+        logToolCall(config, {
+          tool: "git_log",
+          workspaceId,
+          success: true,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+          content: [textBlock(result)],
+          _meta: { tool: "git_log", projectMemory },
+          structuredContent: { result, log },
+        };
+      } catch (error) {
+        return gitToolFailure("git_log", error, projectMemory);
+      }
+    },
+  );
 }
 
 export function registerGitMutationTools(
@@ -189,7 +257,11 @@ export function registerGitMutationTools(
         // lifecycle audit see that this workspace is busy right now.
         const status = await workspaces.withLease(workspaceId, (workspace) =>
           tool === "git_stage_paths"
-            ? stageGitPaths(workspace.root, paths)
+            ? stageGitPaths(
+                workspace.root,
+                paths,
+                config.gitRemoteWrite.allowedContentFilters,
+              )
             : unstageGitPaths(workspace.root, paths),
         );
         const result = `${tool === "git_stage_paths" ? "Staged" : "Unstaged"} ${paths.length} path(s). Index sha256 ${status.stagedDiffSha256}.`;
@@ -306,6 +378,7 @@ export function registerGitMutationTools(
           name,
           checkout,
           startPoint,
+          allowedContentFilters: config.gitRemoteWrite.allowedContentFilters,
         }),
       );
       const statusLine = branch.detached
@@ -577,6 +650,7 @@ export function registerGitMutationTools(
         projectMemoryReceiptId,
       );
       try {
+        refreshGitRemoteWritePolicy(config);
         const merge = await workspaces.withLease(workspaceId, async (workspace) => {
           await assertManagedAttachedGitWorkspace(workspace, {
             requireManagedWorktree:
@@ -589,6 +663,7 @@ export function registerGitMutationTools(
             expectedHeadSha,
             commitMessage,
             expectedSourceSha,
+            allowedContentFilters: config.gitRemoteWrite.allowedContentFilters,
           });
         });
         const result = [
@@ -605,6 +680,55 @@ export function registerGitMutationTools(
         };
       } catch (error) {
         return gitToolFailure("git_merge", error, projectMemory);
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "git_merge_abort",
+    {
+      title: "Abort an in-progress Git merge",
+      description:
+        "Abort a merge that left MERGE_HEAD behind and restore the pre-merge HEAD. Refuses when no merge is in progress, and verifies afterwards that MERGE_HEAD and all merge state files are gone.",
+      inputSchema: {
+        workspaceId: z.string(),
+        expectedHeadSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+          .optional(),
+        projectMemoryReceiptId: projectMemoryReceiptInputSchema(),
+      },
+      outputSchema: resultOutputSchema({ abort: z.unknown() }),
+      _meta: {},
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ workspaceId, expectedHeadSha, projectMemoryReceiptId }) => {
+      const projectMemory = workspaces.observeProjectMemoryAccess(
+        workspaceId,
+        "git_merge_abort",
+        projectMemoryReceiptId,
+      );
+      try {
+        const abort = await workspaces.withLease(workspaceId, (workspace) =>
+          abortMerge({
+            workspaceRoot: workspace.root,
+            expectedHeadSha,
+          }),
+        );
+        const result = `Aborted merge. HEAD ${abort.headBefore} -> ${abort.headAfter}; merge state cleared and tracked changes are clean=${String(abort.statusAfter.trackedClean)}.`;
+        return {
+          content: [textBlock(result)],
+          _meta: { tool: "git_merge_abort", projectMemory },
+          structuredContent: { result, abort },
+        };
+      } catch (error) {
+        return gitToolFailure("git_merge_abort", error, projectMemory);
       }
     },
   );
@@ -627,7 +751,16 @@ export function registerGitMutationTools(
             .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
           expectedRemoteSha: z
             .string()
-            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64}|)$/)
+            .describe(
+              "Exact current remote SHA. Use all zeros (or an empty string) when allowCreateBranch creates a new branch.",
+            ),
+          allowCreateBranch: z
+            .boolean()
+            .optional()
+            .describe(
+              "Allow creating the destination branch when it does not exist on the remote. Only approved branches qualify.",
+            ),
           verifyAncestor: z.boolean().optional(),
           projectMemoryReceiptId: projectMemoryReceiptInputSchema(),
         }),
@@ -652,6 +785,7 @@ export function registerGitMutationTools(
         destinationBranch,
         expectedLocalSha,
         expectedRemoteSha,
+        allowCreateBranch,
         verifyAncestor,
         projectMemoryReceiptId,
       }) => {
@@ -661,6 +795,7 @@ export function registerGitMutationTools(
           projectMemoryReceiptId,
         );
         try {
+          refreshGitRemoteWritePolicy(config);
           const push = await workspaces.withLease(workspaceId, async (workspace) => {
             await assertManagedAttachedGitWorkspace(workspace, {
               requireManagedWorktree:
@@ -677,14 +812,20 @@ export function registerGitMutationTools(
               destinationBranch,
               expectedLocalSha,
               expectedRemoteSha,
+              allowCreateBranch,
               verifyAncestor,
             });
           });
           const result = [
             `Pushed ${push.localSha} to ${push.remote}/${push.destinationBranch}.`,
-            `Remote ${push.remoteShaBefore} -> ${push.remoteShaAfter}.`,
+            push.createdBranch
+              ? `Created remote branch ${push.remote}/${push.destinationBranch}.`
+              : "",
+            `Remote ${push.remoteShaBefore || "(absent)"} -> ${push.remoteShaAfter}.`,
             `Verified remoteContainsLocal=${String(push.remoteContainsLocal)}.`,
-          ].join("\n");
+          ]
+            .filter(Boolean)
+            .join("\n");
           return {
             content: [textBlock(result)],
             _meta: { tool: "git_push", projectMemory },
@@ -692,6 +833,91 @@ export function registerGitMutationTools(
           };
         } catch (error) {
           return gitToolFailure("git_push", error, projectMemory);
+        }
+      },
+    );
+
+    registerAppTool(
+      server,
+      "git_pull",
+      {
+        title: "Fetch and merge an approved branch",
+        description:
+          "Fetch one approved remote branch and merge it into the current branch, using ff-only (default) or no-ff. The fetch and merge each keep their own lease and compare-and-swap; conflicts are aborted back to the pre-merge state.",
+        inputSchema: z.strictObject({
+          workspaceId: z.string(),
+          remote: z.string().max(255).optional(),
+          sourceBranch: z.string().min(1).max(255).optional(),
+          mode: z.enum(["ff_only", "no_ff"]).optional(),
+          expectedHeadSha: z
+            .string()
+            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+          commitMessage: z.string().min(1).max(10_000).optional(),
+          projectMemoryReceiptId: projectMemoryReceiptInputSchema(),
+        }),
+        outputSchema: resultOutputSchema({
+          pull: z.unknown().optional(),
+          error: z
+            .object({ code: z.string(), message: z.string() })
+            .optional(),
+        }),
+        _meta: {},
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+      },
+      async ({
+        workspaceId,
+        remote,
+        sourceBranch,
+        mode,
+        expectedHeadSha,
+        commitMessage,
+        projectMemoryReceiptId,
+      }) => {
+        const projectMemory = workspaces.observeProjectMemoryAccess(
+          workspaceId,
+          "git_pull",
+          projectMemoryReceiptId,
+        );
+        try {
+          refreshGitRemoteWritePolicy(config);
+          const pull = await workspaces.withLease(workspaceId, async (workspace) => {
+            await assertManagedAttachedGitWorkspace(workspace, {
+              requireManagedWorktree:
+                config.gitRemoteWrite.requireManagedWorktree,
+            });
+            const policy = gitRemotePolicyForWorkspace(config, workspace);
+            return pullGit({
+              workspaceRoot: workspace.root,
+              approvedRemotes: policy.approvedRemotes,
+              approvedRemoteUrls: policy.approvedRemoteUrls,
+              approvedDestinationBranches: policy.approvedDestinationBranches,
+              remote,
+              sourceBranch,
+              mode,
+              expectedHeadSha,
+              commitMessage,
+              allowedContentFilters: config.gitRemoteWrite.allowedContentFilters,
+            });
+          });
+          const result = [
+            `Pulled ${pull.merge.sourceRef} into ${pull.merge.branch}.`,
+            `HEAD ${pull.merge.headBefore} -> ${pull.merge.headAfter}; mode=${pull.merge.mode}.`,
+            pull.merge.createdMergeCommit
+              ? `Created merge commit ${pull.merge.mergeCommitSha}.`
+              : "Fast-forwarded without a merge commit.",
+          ].join("\n");
+          return {
+            content: [textBlock(result)],
+            _meta: { tool: "git_pull", projectMemory },
+            structuredContent: { result, pull },
+          };
+        } catch (error) {
+          return gitToolFailure("git_pull", error, projectMemory);
         }
       },
     );

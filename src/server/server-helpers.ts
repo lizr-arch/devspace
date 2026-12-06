@@ -244,6 +244,7 @@ export function exposedToolNames(
     "inspect_artifact",
     "git_status",
     "git_diff",
+    "git_log",
     "inspect_glb",
     "resume_workspace",
     "open_workspace",
@@ -341,7 +342,13 @@ export function exposedToolNames(
       "codex_agent_clear_quarantine",
     );
     if (config.gitRemoteWrite.enabled) {
-      tools.splice(tools.indexOf("git_merge") + 1, 0, "git_push");
+      tools.splice(
+        tools.indexOf("git_merge") + 1,
+        0,
+        "git_merge_abort",
+        "git_push",
+        "git_pull",
+      );
     }
     if (config.godotImport.enabled) {
       tools.push("godot_import");
@@ -477,7 +484,7 @@ export function requiredCapabilityForTool(tool: string): ToolCapability {
   if (["publish_artifact", "preview_artifact"].includes(tool)) {
     return "artifact.publish";
   }
-  if (["git_status", "git_diff"].includes(tool)) return "git.read";
+  if (["git_status", "git_diff", "git_log"].includes(tool)) return "git.read";
   if (
     [
       "git_stage_paths",
@@ -487,7 +494,9 @@ export function requiredCapabilityForTool(tool: string): ToolCapability {
       "git_delete_merged_branch",
       "git_fetch",
       "git_merge",
+      "git_merge_abort",
       "git_push",
+      "git_pull",
     ].includes(tool)
   ) {
     return "git.write";

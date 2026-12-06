@@ -60,6 +60,29 @@ export function isSafeAuthorizationBranch(branch: string): boolean {
 }
 
 /**
+ * Match one destination-allowlist entry against a branch name.
+ *
+ * Entries are exact names or a single trailing `/*` prefix pattern
+ * (`feat/*`, `fix/*`, `chore/*`). A pattern must expand to at least one
+ * character, so `feat/*` does not match `feat/` itself. Nested names such as
+ * `feat/ui/han` are covered, which is what people actually create.
+ */
+export function matchesBranchPattern(pattern: string, branch: string): boolean {
+  if (pattern === branch) return true;
+  if (!pattern.endsWith("/*")) return false;
+  const prefix = pattern.slice(0, -1);
+  if (!branch.startsWith(prefix)) return false;
+  return branch.slice(prefix.length).length > 0;
+}
+
+export function isApprovedDestinationBranch(
+  patterns: readonly string[],
+  branch: string,
+): boolean {
+  return patterns.some((pattern) => matchesBranchPattern(pattern, branch));
+}
+
+/**
  * Decide whether a destination branch may be pushed to, considering the static
  * allowlist first and then scoped authorizations.
  *
@@ -86,7 +109,7 @@ export function authorizeDestinationBranch(input: {
     };
   }
 
-  if (input.approvedDestinationBranches.includes(branch)) {
+  if (isApprovedDestinationBranch(input.approvedDestinationBranches, branch)) {
     return { authorized: true, authorization: null };
   }
 

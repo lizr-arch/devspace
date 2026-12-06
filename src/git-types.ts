@@ -24,6 +24,15 @@ export interface GitWorkspaceStatus {
   untracked: string[];
   conflicts: string[];
   stagedDiffSha256: string;
+  /**
+   * Repository operation state that a plain `status --porcelain` hides.
+   * `MERGING` means MERGE_HEAD exists (a merge is in progress and needs
+   * `git_merge_abort` or a manual resolution), not that the tree is merely
+   * dirty.
+   */
+  mergeState: "MERGING" | null;
+  mergeHead?: string | null;
+  mergeMessage?: string | null;
 }
 
 export interface GitDiffResult {
@@ -66,6 +75,8 @@ export interface GitPushResult {
   remote: string;
   destinationBranch: string;
   remoteShaBefore: string;
+  /** True when the push created the destination branch on the remote. */
+  createdBranch?: boolean;
   localSha: string;
   pushAttempted: boolean;
   pushSucceeded: boolean;

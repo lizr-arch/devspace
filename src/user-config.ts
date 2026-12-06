@@ -63,6 +63,7 @@ export interface DevspaceUserConfig {
     }>;
     approvedRepositoryRoots?: string[];
     approvedRemoteUrls?: Record<string, string[]>;
+    allowedContentFilters?: string[];
     allowForce?: boolean;
     requireCleanWorkspace?: boolean;
     requireExpectedRemoteSha?: boolean;
