@@ -32,6 +32,7 @@ import {
   assertManagedAttachedGitWorkspace,
 } from "./server-helpers.js";
 import { refreshGitRemoteWritePolicy } from "../git-policy-reload.js";
+import { runGitArgv } from "../git-argv.js";
 
 function projectMemoryReceiptInputSchema() {
   return z
@@ -209,6 +210,66 @@ export function registerGitInspectionTools(
         };
       } catch (error) {
         return gitToolFailure("git_log", error, projectMemory);
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "git_run",
+    {
+      title: "Run a read-only git command",
+      description:
+        "Run one allowlisted read-only git subcommand (status, log, diff, show, rev-parse, rev-list, ls-files, branch -v, config --get, …) by passing argv straight to git. There is no shell: ';', '&&', '|', '$()' and backticks are not interpreted. Subcommands that can execute programs or modify the repository (commit, push, reset, bisect run, rebase --exec, submodule, config writes, aliases) are rejected — use the typed git_* tools for writes.",
+      inputSchema: {
+        workspaceId: z.string(),
+        args: z
+          .array(z.string().min(1).max(512))
+          .min(1)
+          .max(64)
+          .describe(
+            'Git arguments as argv, e.g. ["status","--short"] or ["log","--oneline","-n","20"].',
+          ),
+        workingDirectory: z.string().optional(),
+        projectMemoryReceiptId: projectMemoryReceiptInputSchema(),
+      },
+      outputSchema: resultOutputSchema({ git: z.unknown() }),
+      _meta: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ workspaceId, args, workingDirectory, projectMemoryReceiptId }) => {
+      const startedAt = performance.now();
+      const workspace = workspaces.getWorkspace(workspaceId);
+      const projectMemory = workspaces.observeProjectMemoryAccess(
+        workspaceId,
+        "git_run",
+        projectMemoryReceiptId,
+      );
+      try {
+        const cwd = workspaces.resolveWorkingDirectory(workspace, workingDirectory);
+        const git = await runGitArgv(cwd, args);
+        const parts = [git.stdout.trimEnd()];
+        if (git.stderr.trim()) parts.push(git.stderr.trimEnd());
+        if (git.truncated) parts.push("[output truncated]");
+        const result = parts.filter(Boolean).join("\n") || "(no output)";
+        logToolCall(config, {
+          tool: "git_run",
+          workspaceId,
+          workingDirectory: workingDirectory ?? ".",
+          success: true,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+          content: [textBlock(result)],
+          _meta: { tool: "git_run", projectMemory },
+          structuredContent: { result, git },
+        };
+      } catch (error) {
+        return gitToolFailure("git_run", error, projectMemory);
       }
     },
   );

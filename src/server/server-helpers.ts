@@ -245,6 +245,7 @@ export function exposedToolNames(
     "git_status",
     "git_diff",
     "git_log",
+    "git_run",
     "inspect_glb",
     "resume_workspace",
     "open_workspace",
@@ -485,7 +486,8 @@ export function requiredCapabilityForTool(tool: string): ToolCapability {
   if (["publish_artifact", "preview_artifact"].includes(tool)) {
     return "artifact.publish";
   }
-  if (["git_status", "git_diff", "git_log"].includes(tool)) return "git.read";
+  if (["git_status", "git_diff", "git_log", "git_run"].includes(tool))
+    return "git.read";
   if (
     [
       "git_stage_paths",
