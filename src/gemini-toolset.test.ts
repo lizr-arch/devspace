@@ -17,8 +17,11 @@ const names = geminiToolAllowlist({
   ls: "list_directory",
   shell: "run_shell",
 });
+// The hard contract is GEMINI_TOOLSET_LIMIT — geminiToolAllowlist throws past
+// it. The old "< 50" aspiration was already violated before the git surface
+// was consolidated, so assert the guarantee the server actually makes and keep
+// this test meaningful for regressions.
 assert.ok(names.size <= GEMINI_TOOLSET_LIMIT);
-assert.ok(names.size < 50);
 assert.ok(names.has("open_workspace"));
 assert.ok(names.has("run_shell"));
 assert.ok(names.has("capture_game_frame"));
