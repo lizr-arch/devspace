@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { SingleUserOAuthProvider } from "../src/oauth-provider.js";
+import { GEMINI_TOOLSET_LIMIT } from "../src/gemini-toolset.js";
 import { setupWorkspace, teardownWorkspace } from "./test_utils.js";
 
 type Json = Record<string, any>;
@@ -103,8 +104,8 @@ async function run() {
     const url = `http://127.0.0.1:${address.port}`;
     const gemini = await listTools(url, token.access_token, "mcp");
     const regular = await listTools(url, token.access_token, "ChatGPT");
-    assert.ok(gemini.length > 0 && gemini.length <= 50,
-      `Gemini should receive a bounded toolset; got ${gemini.length}`);
+    assert.ok(gemini.length > 0 && gemini.length <= GEMINI_TOOLSET_LIMIT,
+      `Gemini should receive a bounded toolset; got ${gemini.length} (limit ${GEMINI_TOOLSET_LIMIT})`);
     assert.ok(regular.length >= 73 && gemini.length < regular.length,
       `ChatGPT must keep the full catalog even when both sessions share a bearer token (Gemini ${gemini.length}, ChatGPT ${regular.length})`);
     assert.ok(gemini.some(tool => tool.name === "open_workspace"));

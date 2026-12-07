@@ -3,8 +3,12 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readF
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import { basename, join, resolve } from "node:path";
 import { createHash, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
-import { getuid } from "node:process";
 import { realpathSync, statSync } from "node:fs";
+// process.getuid is POSIX-only (undefined on Windows), and importing it as a
+// named export from node:process/node:os fails module instantiation. File-owner
+// checks degrade to "cannot verify" on Windows instead of crashing the server.
+const getuid = (): number | undefined => process.getuid?.();
+const uidMatches = (fileUid: number): boolean => { const uid = getuid(); return uid === undefined || fileUid === uid; };
 import { isPathInsideRoot } from "./roots.js";
 import { assessGuardian, inspectProcessIdentity } from "./coach-agent-guardian.js";
 import { AgentObserverStore } from "./agent-observer.js";
@@ -47,7 +51,7 @@ function secretAt(path:string,create:boolean):Buffer {
     finally{if(fd!==undefined)closeSync(fd);}
   }
   const st=lstatSync(target);
-  if(!st.isFile()||st.isSymbolicLink()||st.uid!==(getuid?.()??-1)||(st.mode&0o077)!==0)
+  if(!st.isFile()||st.isSymbolicLink()||!uidMatches(st.uid)||(st.mode&0o077)!==0)
     throw new Error("CODEX_WORKER_KEY_PERMISSIONS_UNSAFE");
   const value=readFileSync(target);
   if(value.length!==43||!/^[A-Za-z0-9_-]{43}$/.test(value.toString("utf8")))
@@ -139,7 +143,7 @@ export function createCodexWorkerDispatcher(input:{runner:NativeCodexAgentRunner
         const saved=input.events.coachFeedConfig();
         if(saved?.workspaceId===request.workspaceId){
           await input.coach.stop(request.workspaceId);input.events.clearCoachFeedConfig();
-          try{const key=join(input.stateDir,COACH_KEY_FILE),st=lstatSync(key);if(st.isFile()&&!st.isSymbolicLink()&&st.uid===(getuid?.()??-1))unlinkSync(key);}catch{/* token absent */}
+          try{const key=join(input.stateDir,COACH_KEY_FILE),st=lstatSync(key);if(st.isFile()&&!st.isSymbolicLink()&&uidMatches(st.uid))unlinkSync(key);}catch{/* token absent */}
         }
         return {stopped:true};
       }
@@ -194,7 +198,7 @@ export async function startCodexWorkerService(config:ServerConfig,deps:{inspectP
   const allowedRoots=config.allowedRoots.map(root=>realpathSync(root));
   const stateDir=realpathSync(config.stateDir),socketPath=join(stateDir,SOCKET_FILE),keyPath=join(stateDir,KEY_FILE);
   const stateStat=lstatSync(stateDir);
-  if(!stateStat.isDirectory()||stateStat.isSymbolicLink()||stateStat.uid!==(getuid?.()??-1))throw new Error("CODEX_WORKER_STATE_DIR_UNSAFE");
+  if(!stateStat.isDirectory()||stateStat.isSymbolicLink()||!uidMatches(stateStat.uid))throw new Error("CODEX_WORKER_STATE_DIR_UNSAFE");
   chmodSync(stateDir,0o700);
   if(Buffer.byteLength(socketPath)>100)throw new Error("CODEX_WORKER_SOCKET_PATH_TOO_LONG");
   const token=secretAt(keyPath,true);
@@ -221,12 +225,12 @@ export async function startCodexWorkerService(config:ServerConfig,deps:{inspectP
   }
   if(existsSync(socketPath)){
     const st=lstatSync(socketPath);
-    if(!st.isSocket()||st.uid!==(getuid?.()??-1)||(st.mode&0o077)!==0){events.close();throw new Error("CODEX_WORKER_SOCKET_PATH_UNSAFE");}
+    if(!st.isSocket()||!uidMatches(st.uid)||(st.mode&0o077)!==0){events.close();throw new Error("CODEX_WORKER_SOCKET_PATH_UNSAFE");}
     if(await probeExistingSocket(socketPath)==="active"){events.close();throw new Error("CODEX_WORKER_ALREADY_RUNNING");}
     unlinkSync(socketPath);
   }
   const self=inspectProcess(process.pid);
-  if(!self||self.uid!==(getuid?.()??-1)){events.close();throw new Error("CODEX_WORKER_PROCESS_IDENTITY_UNKNOWN");}
+  if(!self||!uidMatches(self.uid)){events.close();throw new Error("CODEX_WORKER_PROCESS_IDENTITY_UNKNOWN");}
   const workerId="worker-"+randomUUID();
   const lease=events.acquireWorkerLease({workerId,pid:process.pid,uid:self.uid,lstart:self.lstart,previousOwnerProvenDead});
   // Old RUNNING rows are never replayed. Verify terminal evidence; otherwise
@@ -297,7 +301,7 @@ export async function startCodexWorkerService(config:ServerConfig,deps:{inspectP
   catch(error) {
     try{server!.close();}catch{/* bind never completed */}
     await runner.close();await coach.close();workspaceStore.close?.();observer.close();events.releaseWorkerLease({workerId,generation:lease.generation});events.close();
-    try{const st=lstatSync(socketPath);if(st.isSocket()&&st.uid===(getuid?.()??-1))unlinkSync(socketPath);}catch{/* no socket was created */}
+    try{const st=lstatSync(socketPath);if(st.isSocket()&&uidMatches(st.uid))unlinkSync(socketPath);}catch{/* no socket was created */}
     throw error;
   }
   let stopped=false,leaseLost=false;
@@ -319,7 +323,7 @@ export async function startCodexWorkerService(config:ServerConfig,deps:{inspectP
     clearInterval(heartbeat);
     await runner.close();
     await coach.close();workspaceStore.close?.();observer.close();events.releaseWorkerLease({workerId,generation:lease.generation});events.close();
-    try{const st=lstatSync(socketPath);if(st.isSocket()&&st.uid===(getuid?.()??-1))unlinkSync(socketPath);}catch{/* already removed */}
+    try{const st=lstatSync(socketPath);if(st.isSocket()&&uidMatches(st.uid))unlinkSync(socketPath);}catch{/* already removed */}
   };
   stopWorker=close;
   process.once("SIGTERM",()=>{void close().finally(()=>process.exit(0));});
