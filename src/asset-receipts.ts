@@ -128,6 +128,10 @@ export class AssetReceiptStore {
     this.database = openDatabase(stateDir);
   }
 
+  close(): void {
+    this.database.close();
+  }
+
   registerImport(input: RegisterAssetImportReceiptInput): AssetImportReceipt {
     validateImportReceiptInput(input);
     const stable = {

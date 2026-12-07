@@ -574,6 +574,9 @@ function createServerWithOwnedState(
       operations.close();
       oauthProvider.close();
       projectMemory.close();
+      // Every store above shares stateDir/devspace.sqlite; leaving one open
+      // keeps the SQLite file locked (and fails temp-dir cleanup on Windows).
+      assetReceipts.close();
       // In-process listeners are not detached. Release them as part of server
       // shutdown rather than on individual MCP session expiry.
       workspaceStore.close?.();

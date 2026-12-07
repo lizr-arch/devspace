@@ -14,6 +14,7 @@ const stateDir = await mkdtemp(
   join(tmpdir(), "devspace-approved-registry-state-"),
 );
 const workspaceId = "ws_reindex";
+let store: AssetReceiptStore | undefined;
 
 try {
   const database = openDatabase(stateDir);
@@ -27,7 +28,7 @@ try {
     .run(workspaceId, root, now, now);
   database.close();
 
-  const store = new AssetReceiptStore(stateDir);
+  store = new AssetReceiptStore(stateDir);
   const imported = store.registerImport({
     workspaceId,
     destinationPath: "source_assets/r2/raw/approved.png",
@@ -86,8 +87,9 @@ try {
   assert.equal(retry.indexed, 0);
   assert.equal(retry.existing, 1);
 } finally {
+  store?.close();
   await rm(root, { recursive: true, force: true });
-  await rm(stateDir, { recursive: true, force: true });
+  await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 console.log("approved asset registry tests passed");

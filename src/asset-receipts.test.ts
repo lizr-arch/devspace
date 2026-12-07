@@ -7,6 +7,7 @@ import { openDatabase } from "./db/client.js";
 
 const stateDir = mkdtempSync(join(tmpdir(), "devspace-asset-receipts-"));
 const workspaceId = "ws_asset_receipts";
+let store: AssetReceiptStore | undefined;
 
 try {
   const database = openDatabase(stateDir);
@@ -20,7 +21,7 @@ try {
     .run(workspaceId, "/tmp/workspace", now, now);
   database.close();
 
-  const store = new AssetReceiptStore(stateDir);
+  store = new AssetReceiptStore(stateDir);
   const input = {
     workspaceId,
     destinationPath: "source_assets/reference.png",
@@ -91,7 +92,7 @@ try {
     receiptDirectory: "source_assets/r2/provenance/receipts",
   };
   assert.throws(
-    () => store.registerApproved(store.buildApproved(replacementInput)),
+    () => store!.registerApproved(store!.buildApproved(replacementInput)),
     /REPLACEMENT_REQUIRES_SUPERSESSION/,
   );
   const replacement = store.registerApproved(
@@ -127,5 +128,6 @@ try {
 
   console.log("asset receipt tests passed");
 } finally {
-  rmSync(stateDir, { recursive: true, force: true });
+  store?.close();
+  rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
