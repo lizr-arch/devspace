@@ -15,6 +15,7 @@ import {
 } from "../openai-file.js";
 import { importAsset } from "../asset-import.js";
 import { inspectArtifact } from "../artifact-inspector.js";
+import { boundedInlineImage } from "../inline-image.js";
 import { snapshotWorkspaceFileToTrash } from "../workspace-files.js";
 import {
   resolveExistingWorkspacePath,
@@ -502,11 +503,23 @@ export function registerImportAssetAndPreviewTools(
           preview.path,
           "file",
         );
-        content.push({
-          type: "image",
-          data: readFileSync(resolved.absolutePath).toString("base64"),
-          mimeType: preview.contentType,
-        });
+        // Inline copy is downscaled to fit the context window; the URL and the
+        // original file keep the full resolution.
+        const inline = boundedInlineImage(resolved.absolutePath);
+        if (inline?.data) {
+          content.push({
+            type: "image",
+            data: inline.data,
+            mimeType: inline.mimeType,
+          });
+        } else if (preview.size <= 2 * 1024 * 1024) {
+          // Small images that could not be re-encoded are still useful inline.
+          content.push({
+            type: "image",
+            data: readFileSync(resolved.absolutePath).toString("base64"),
+            mimeType: preview.contentType,
+          });
+        }
       }
       logToolCall(config, {
         tool: "preview_artifact",

@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { MAX_GAME_LOG_READ_BYTES } from "../game-sessions.js";
+import { boundedInlineImage } from "../inline-image.js";
 import {
   resultOutputSchema,
   type ServerContext,
+  type ToolContent,
 } from "./server-types.js";
 import {
   registerAppTool,
@@ -316,16 +318,26 @@ export function registerGameTools(
       const captured = await games.capture(workspaceId, sessionId, {
         waitFrames,
       });
-      const { data, path: _privatePath, manifest, ...frame } = captured;
+      const { path: _privatePath, manifest, ...frame } = captured;
       const result =
         `Captured ${frame.frameId}: ${frame.width}x${frame.height}, sha256 ${frame.sha256}, ` +
         `gui=${manifest.guiVerdict}, driver=${manifest.render === "unknown" ? "unknown" : manifest.render.renderingDriver}, ` +
         `scene=${manifest.scene}, head=${manifest.git.headSha}, manifest=${frame.frameId}.manifest.json`;
+      // The full-resolution PNG lives in session evidence; the inline copy is
+      // downscaled so a 1600×900 frame costs ~300 KB of context instead of ~2 MB.
+      const inline = boundedInlineImage(_privatePath);
+      const content: ToolContent[] = [
+        textBlock(
+          inline
+            ? `${result}; inline copy ${inline.bytes} bytes JPEG (full-resolution PNG at ${_privatePath})`
+            : `${result}; full-resolution PNG at ${_privatePath} (inline preview unavailable)`,
+        ),
+      ];
+      if (inline?.data) {
+        content.push({ type: "image", data: inline.data, mimeType: inline.mimeType });
+      }
       return {
-        content: [
-          textBlock(result),
-          { type: "image", data, mimeType: "image/png" },
-        ],
+        content,
         _meta: { tool: "capture_game_frame", projectMemory },
         structuredContent: { result, frame, manifest },
       };

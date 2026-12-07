@@ -11,6 +11,7 @@ export const RUNNER_NAMES = [
   "blender",
   "hython",
   "hbatch",
+  "python3",
 ] as const;
 
 export type RunnerName = (typeof RUNNER_NAMES)[number];

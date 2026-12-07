@@ -570,6 +570,7 @@ async function testPublicExternalClientProbe(
       "blender",
       "hython",
       "hbatch",
+      "python3",
     ]);
     assert.equal(probe.workspaceRoot, process.cwd());
     assert.match(probe.workspaceId ?? "", /^ws_/);
@@ -659,6 +660,8 @@ async function testPublicExternalClientProbeReadOnly(): Promise<void> {
       "inspect_artifact",
       "git_status",
       "git_diff",
+      "git_log",
+      "git_run",
       "resume_workspace",
       "open_workspace",
       "project_memory_preflight",

@@ -343,11 +343,11 @@ export function exposedToolNames(
       "codex_agent_clear_quarantine",
     );
     if (config.shell.enabled) tools.push(toolNames.shell);
+    tools.push("git_merge_abort");
     if (config.gitRemoteWrite.enabled) {
       tools.splice(
         tools.indexOf("git_merge") + 1,
         0,
-        "git_merge_abort",
         "git_push",
         "git_pull",
       );

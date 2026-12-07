@@ -33,6 +33,7 @@ import {
 } from "./server-helpers.js";
 import { refreshGitRemoteWritePolicy } from "../git-policy-reload.js";
 import { runGitArgv } from "../git-argv.js";
+import { boundedInlineImage } from "../inline-image.js";
 
 function projectMemoryReceiptInputSchema() {
   return z

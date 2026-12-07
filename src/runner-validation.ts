@@ -111,6 +111,10 @@ export function validateActionPolicy(
     validateHbatchArguments(args, context);
     return;
   }
+  if (runner === "python3") {
+    validatePythonArguments(args, context);
+    return;
+  }
   const action = args[0];
   const allowedActions: Partial<Record<RunnerName, string[]>> = {
     npm: ["test", "run"],
@@ -150,6 +154,34 @@ export function validateActionPolicy(
     throw new Error(
       `RUNNER_ARGUMENT_REJECTED: ${runner} background jobs cannot open the editor.`,
     );
+  }
+}
+
+export function validatePythonArguments(
+  args: string[],
+  context?: RunnerValidationContext,
+): void {
+  const script = args[0];
+  if (
+    !script ||
+    script.startsWith("-") ||
+    !script.toLowerCase().endsWith(".py")
+  ) {
+    throw new Error(
+      "RUNNER_ARGUMENT_REJECTED: python3 requires one workspace-local .py script as its first argument.",
+    );
+  }
+  if (context) {
+    assertExistingRegularWorkspaceFile(script, context, "Python script");
+  }
+  // -c (inline code), -m (module), - (stdin) would allow arbitrary execution
+  // that bypasses the workspace-script containment this policy is built around.
+  for (const argument of args.slice(1)) {
+    if (["-c", "-m", "-", "-i", "--code"].includes(argument)) {
+      throw new Error(
+        `RUNNER_ARGUMENT_REJECTED: python3 option ${argument} is disabled by the V1 policy.`,
+      );
+    }
   }
 }
 
@@ -537,6 +569,11 @@ export function executableCandidates(
     ],
     hython: houdiniExecutableCandidates("hython", platform),
     hbatch: houdiniExecutableCandidates("hbatch", platform),
+    python3: [
+      "/usr/bin/python3",
+      "/opt/homebrew/bin/python3",
+      "/usr/local/bin/python3",
+    ],
   };
   const pathValue =
     env.PATH ??
@@ -844,6 +881,7 @@ export function argumentPolicyName(name: RunnerName): string {
   if (name === "blender") return "blender_background_v1";
   if (name === "hython") return "hython_workspace_script_v1";
   if (name === "hbatch") return "hbatch_workspace_source_v1";
+  if (name === "python3") return "python_workspace_script_v1";
   return "godot_headless_v1";
 }
 
