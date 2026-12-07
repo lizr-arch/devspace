@@ -78,7 +78,7 @@ assert.equal(effectiveAdditionalRootAccess("read_only", true), "read_only");
     assert.equal(isPathInsideAnyRoot(canonicalFile, [realDir]), true);
     assert.equal(
       canonicalRootPath(linkedRoot),
-      resolve(realpathSync(realDir)),
+      resolve(realpathSync.native(realDir)),
     );
 
     // Non-canonical path against canonical root must also match.

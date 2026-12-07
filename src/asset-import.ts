@@ -16,7 +16,7 @@ import {
   resolveWorkspacePath,
   workspaceRelativeFromAbsolute,
 } from "./workspace-paths.js";
-import { isPathInsideRoot } from "./roots.js";
+import { isPathInsideAnyRoot } from "./roots.js";
 import { validatePng, type PngDimensions } from "./png-validator.js";
 
 export type ImportAssetFormat = "PNG" | "JPEG" | "WEBP" | "GLB" | "WAV" | "OGG";
@@ -562,7 +562,9 @@ async function writeAtomicAsset(input: {
     if (!isMissingPathError(error)) throw error;
   }
   const canonicalParent = await realpath(dirname(resolved.absolutePath));
-  if (!isPathInsideRoot(canonicalParent, resolved.canonicalWorkspaceRoot)) {
+  // fs/promises.realpath returns long names on Windows while the workspace
+  // root may still carry an 8.3 short name; compare canonical variants.
+  if (!isPathInsideAnyRoot(canonicalParent, [resolved.canonicalWorkspaceRoot])) {
     throw new Error("WORKSPACE_ESCAPE: Destination parent leaves workspace.");
   }
   const temporary = `${resolved.absolutePath}.devspace-${randomUUID()}.tmp`;

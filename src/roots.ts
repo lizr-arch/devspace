@@ -101,6 +101,10 @@ export function isPathInsideAnyRoot(path: string, roots: string[]): boolean {
     const rootVariants = [
       resolve(expandHomePath(root)),
       canonicalRootPath(root),
+      // Windows canonicalRootPath uses realpathSync.native (long names) while
+      // the JS realpath used for paths keeps 8.3 short names (LIZHIR~1), so a
+      // canonical path must be checked against both spellings of the root.
+      resolveRealPath(root),
     ];
     for (const pathVariant of pathVariants) {
       for (const rootVariant of rootVariants) {
