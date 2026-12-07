@@ -235,7 +235,9 @@ try {
 } finally {
   httpServer.close();
   await once(httpServer, "close");
-  running.close();
+  // close() is async (observer/SSE stores); awaiting it releases the SQLite
+  // handles that otherwise block temp-dir removal on Windows.
+  await running.close();
   rmSync(tempRoot, { recursive: true, force: true });
 }
 

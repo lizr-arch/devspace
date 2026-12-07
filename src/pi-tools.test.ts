@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   editFileTool,
   findFilesTool,
@@ -53,7 +53,9 @@ try {
 
   const shell = await runShellTool({ command: "pwd", timeout: 5 }, context);
   assert.equal(shell.isError, undefined);
-  assert.match(textContent(shell.content), new RegExp(escapeRegExp(root)));
+  // The shell may report its cwd in its own namespace (MSYS /tmp vs Windows
+  // C:\...\Temp); the unique mkdtemp basename still proves it ran in the root.
+  assert.equal(basename(textContent(shell.content).trim()), basename(root));
 
   await assert.rejects(
     () => readFileTool({ path: "../outside.txt" }, context),
@@ -69,8 +71,4 @@ function textContent(content: Array<{ type: string; text?: string }>): string {
   return content
     .map((item) => (item.type === "text" ? (item.text ?? "") : ""))
     .join("\n");
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

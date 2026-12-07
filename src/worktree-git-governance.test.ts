@@ -78,10 +78,11 @@ try {
   await testLiveConfigHasNoStandingMainGrant();
   console.log("worktree and git governance tests passed");
 } finally {
-  rmSync(root, { recursive: true, force: true });
-  rmSync(stateDir, { recursive: true, force: true });
-  rmSync(holderRoot, { recursive: true, force: true });
-  rmSync(otherRoot, { recursive: true, force: true });
+  const retry = process.platform === "win32" ? { maxRetries: 20, retryDelay: 100 } : {};
+  rmSync(root, { recursive: true, force: true, ...retry });
+  rmSync(stateDir, { recursive: true, force: true, ...retry });
+  rmSync(holderRoot, { recursive: true, force: true, ...retry });
+  rmSync(otherRoot, { recursive: true, force: true, ...retry });
 }
 
 function git(cwd: string, args: string[]): string {

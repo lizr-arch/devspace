@@ -254,8 +254,10 @@ try {
   throw error;
 } finally {
   manager.close();
-  await rm(root, { recursive: true, force: true });
-  await rm(stateDir, { recursive: true, force: true });
+  // A just-killed game process can still hold its cwd on Windows; retry.
+  const retry = process.platform === "win32" ? { maxRetries: 20, retryDelay: 100 } : {};
+  await rm(root, { recursive: true, force: true, ...retry });
+  await rm(stateDir, { recursive: true, force: true, ...retry });
 }
 
 async function testEagerCrashRecovery(): Promise<void> {
