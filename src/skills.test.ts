@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -124,10 +125,9 @@ try {
     projectSkill.filePath,
   );
   assert.equal(skillFileRead?.isSkillFile, true);
-  assert.equal(
-    skillFileRead?.absolutePath,
-    await realpath(projectSkill.filePath),
-  );
+  // sync realpath matches the product's canonicalization (Windows: fs/promises
+  // returns long names while the sync JS realpath keeps an 8.3 short root).
+  assert.equal(skillFileRead?.absolutePath, realpathSync(projectSkill.filePath));
 
   const resourcePath = join(projectSkill.baseDir, "references.md");
   await writeFile(resourcePath, "reference\n");
@@ -138,7 +138,7 @@ try {
   assert.equal(
     resolveSkillReadPath(
       loaded.skills,
-      new Set([await realpath(projectSkill.baseDir)]),
+      new Set([realpathSync(projectSkill.baseDir)]),
       resourcePath,
     )?.isSkillFile,
     false,
