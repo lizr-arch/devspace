@@ -155,15 +155,19 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
     params: AuthorizationParams,
     res: Response,
   ): Promise<void> {
+    // RFC 8707 keeps `resource` optional for clients, and Google's connector
+    // omits it. Default to this server's own resource URL instead of rejecting
+    // the whole authorization request.
+    const requestedResource = params.resource ?? this.resourceServerUrl;
     if (
-      !params.resource ||
       !checkResourceAllowed({
-        requestedResource: params.resource,
+        requestedResource,
         configuredResource: this.resourceServerUrl,
       })
     ) {
       throw new InvalidRequestError("Invalid or missing OAuth resource");
     }
+    params.resource = requestedResource;
     if (!requestedScopesAllowed(params.scopes ?? [], this.config.scopes)) {
       throw new InvalidRequestError("Requested scope is not supported");
     }
