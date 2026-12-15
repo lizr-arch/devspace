@@ -5,3 +5,5 @@ releases/
 *.log
 .workbuddy/
 .DS_Store
+.devspace/
+__pycache__/
