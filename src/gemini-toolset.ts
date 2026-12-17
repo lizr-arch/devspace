@@ -17,6 +17,7 @@ const GEMINI_CORE_TOOLS = [
   "git_commit",
   "git_branch",
   "git_fetch",
+  "git_pull",
   "git_merge",
   "git_push",
   "project_task",

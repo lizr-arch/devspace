@@ -1,7 +1,6 @@
 import {
   execFileSync,
   spawn,
-  spawnSync,
   type ChildProcessByStdio,
 } from "node:child_process";
 import {
@@ -666,24 +665,34 @@ export class BackgroundJobManager {
   }
 
   private terminate(job: LiveJob): void {
-    this.beginProcessCleanup(job);
+    void this.beginProcessCleanup(job);
   }
 
-  private beginProcessCleanup(job: LiveJob): void {
+  // Killing a process tree is asynchronous: on Windows taskkill can take a
+  // second or more, and blocking the event loop for that long stalls the
+  // health probe the watchdog uses (2.5 s timeout) -> the watchdog concludes
+  // the server is hung and kills it. Never await a child process synchronously.
+  private async beginProcessCleanup(job: LiveJob): Promise<void> {
     if (!job.processCleanupPending) return;
     if (job.killHandle) clearTimeout(job.killHandle);
-    if (!this.signalPersistedProcess(job, "SIGTERM")) {
+    const signaled = await this.signalPersistedProcess(job, "SIGTERM");
+    if (!job.processCleanupPending) return;
+    if (!signaled) {
       this.completeProcessCleanup(job);
       return;
     }
     job.killHandle = setTimeout(() => {
       job.killHandle = undefined;
-      this.forceProcessCleanup(job, 0);
+      void this.forceProcessCleanup(job, 0);
     }, 3_000);
   }
 
-  private forceProcessCleanup(job: LiveJob, attempt: number): void {
-    this.signalPersistedProcess(job, "SIGKILL");
+  private async forceProcessCleanup(
+    job: LiveJob,
+    attempt: number,
+  ): Promise<void> {
+    await this.signalPersistedProcess(job, "SIGKILL");
+    if (!job.processCleanupPending) return;
     if (!this.persistedProcessAlive(job)) {
       this.completeProcessCleanup(job);
       this.persist(job);
@@ -696,7 +705,7 @@ export class BackgroundJobManager {
     }
     job.killHandle = setTimeout(() => {
       job.killHandle = undefined;
-      this.forceProcessCleanup(job, attempt + 1);
+      void this.forceProcessCleanup(job, attempt + 1);
     }, 50);
   }
 
@@ -713,25 +722,48 @@ export class BackgroundJobManager {
   private signalPersistedProcess(
     job: LiveJob,
     signal: NodeJS.Signals,
-  ): boolean {
+  ): Promise<boolean> {
     const target = processSignalTarget(job);
-    if (target === undefined) return false;
+    if (target === undefined) return Promise.resolve(false);
     if (process.platform === "win32") {
-      const result = spawnSync(
-        "taskkill.exe",
-        ["/PID", String(target), "/T", "/F"],
-        {
-          stdio: "ignore",
-          windowsHide: true,
-        },
-      );
-      return !result.error && result.status === 0;
+      // taskkill is spawned asynchronously (never spawnSync): a slow kill of a
+      // large process tree must not freeze the event loop and trip the
+      // watchdog's 2.5 s health probe into a "hung" restart.
+      return new Promise<boolean>((resolve) => {
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn("taskkill.exe", ["/PID", String(target), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+        } catch {
+          resolve(false);
+          return;
+        }
+        let settled = false;
+        const finish = (ok: boolean): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+            // already gone
+          }
+          finish(false);
+        }, 10_000);
+        child.once("error", () => finish(false));
+        child.once("exit", (code) => finish(code === 0));
+      });
     }
     try {
       process.kill(target, signal);
-      return true;
+      return Promise.resolve(true);
     } catch (error) {
-      return isPermissionError(error);
+      return Promise.resolve(isPermissionError(error));
     }
   }
 
